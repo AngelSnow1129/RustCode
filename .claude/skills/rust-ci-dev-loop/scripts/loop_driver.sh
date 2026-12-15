@@ -50,10 +50,11 @@ case "${1:-}" in
     bin_name=${3:-rustcode}
     timeout_s=${4:-60}
     shift 4 2>/dev/null || true
-    run_id=$(gh run list --repo "$REPO" --branch "$BRANCH" --limit 1 \
+    run_id=$(gh run list --repo "$REPO" --workflow build-loop.yml \
+      --branch "$BRANCH" --status success --limit 1 \
       --json databaseId --jq '.[0].databaseId')
     if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
-      echo "[fetch_run] no run found for branch $BRANCH" >&2
+      echo "[fetch_run] no successful build-loop run found for branch $BRANCH" >&2
       exit 1
     fi
     out_dir="$LOG_DIR/artifacts/$artifact"

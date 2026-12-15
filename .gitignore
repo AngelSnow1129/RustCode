@@ -191,3 +191,4 @@ CODEBUDDY.md
 .pulumi/env/
 .dummy/
 .omo/
+.local-logs/

@@ -10213,21 +10213,26 @@ mod tests {
         // Windows WSAEACCES (10013) marks a reserved range, not a single port:
         // the whole block must be skipped, not just the first refused one.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let available = listener.local_addr().unwrap().port();
-        let mut available_listener = Some(listener);
+        let actual_port = listener.local_addr().unwrap().port();
+        let mut available = Some(listener);
         let mut attempts = Vec::new();
         let (_, port) = bind_scanning_with("127.0.0.1", 13457, 100, true, |addr| {
             attempts.push(addr.clone());
-            std::future::ready(if addr == format!("127.0.0.1:{available}") {
-                Ok(available_listener.take().unwrap())
+            std::future::ready(if addr == "127.0.0.1:13517" {
+                Ok(available.take().unwrap())
             } else {
                 Err(std::io::Error::from_raw_os_error(10013))
             })
         })
         .await
         .unwrap();
-        assert_eq!(port, available);
-        assert!(attempts.len() > 2, "a reserved block was skipped");
+        assert_eq!(port, actual_port);
+        assert_eq!(
+            attempts,
+            (13457..=13517)
+                .map(|port| format!("127.0.0.1:{port}"))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
