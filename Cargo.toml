@@ -22,6 +22,16 @@ panic = "abort"        # Remove panic unwinding code — saves ~200-500KB
 [profile.test]
 debug = "line-tables-only" # Smaller binaries, faster linker
 
+# Cloud-build/local-test loop: optimized like release but keeps line tables so
+# a fetched artifact's panic backtrace points at the exact source line.
+[profile.dev-release]
+inherits = "release"
+debug = "line-tables-only"
+strip = false
+panic = "unwind"
+lto = false
+codegen-units = 16
+
 [workspace.package]
 version = "6.2.3"
 edition = "2021"

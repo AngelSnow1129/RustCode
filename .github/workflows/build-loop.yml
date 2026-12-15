@@ -1,0 +1,34 @@
+name: build-loop
+
+# Cloud-build/local-test loop: produce a fetchable `dev-latest` artifact from
+# the development branch. Host-target only so the loop stays fast; the tagged
+# `build.yml` remains the source of truth for cross-platform release binaries.
+on:
+  push:
+    branches: [dev, "agent/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: build-loop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  dev-latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build CLI with line tables
+        run: cargo build --profile dev-release -p rustcode --bin rustcode
+      - name: Upload dev-latest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-latest
+          path: target/dev-release/rustcode
+          if-no-files-found: error
+          retention-days: 14

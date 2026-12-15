@@ -1083,6 +1083,7 @@ async fn open_stream(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn open_stream_attempts(
     client: &SwappableClient,
     url: &str,

@@ -3395,7 +3395,6 @@ mod chat_event_type_tests {
             http_status: None,
             code: None,
             retryable: None,
-            ends_turn: false,
         });
         assert!(projector.unterminated_reason().contains("already in use"));
         assert!(ChatRuntimeProjector::default()
