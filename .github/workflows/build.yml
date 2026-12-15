@@ -41,20 +41,20 @@ env:
 
 jobs:
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-26
     # GitCode 冗余发布凭据：先落到 job 级 env，供步骤 if 里的 env.* 判断使用
     # （GitHub Actions 的 secrets 上下文在 if 中不可用，必须经 env 中转）。
     env:
       RUSTCODE_RELEASE_ACCESS_TOKEN: ${{ secrets.RUSTCODE_RELEASE_ACCESS_TOKEN }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Setup Node (build embedded webui)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -88,7 +88,7 @@ jobs:
           tar -czf dist/rustcode-${TAG_NAME}-darwin-x64.tar.gz -C dist rustcode-${TAG_NAME}-darwin-x64
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos
           # 同时上传裸二进制：资产名与 release/ 目录、scripts/install.sh 期望的
@@ -115,19 +115,19 @@ jobs:
             --access-token="${RUSTCODE_RELEASE_ACCESS_TOKEN}"
 
   build-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # GitCode 冗余发布凭据（见 build-macos 说明）。
     env:
       RUSTCODE_RELEASE_ACCESS_TOKEN: ${{ secrets.RUSTCODE_RELEASE_ACCESS_TOKEN }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Setup Node (build embedded webui)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -183,7 +183,7 @@ jobs:
           tar -czf dist/rustcode-${TAG_NAME}-linux-arm64.tar.gz -C dist rustcode-${TAG_NAME}-linux-arm64
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux
           # 裸二进制同 macOS：与 install.sh 的下载路径同名同格式。
@@ -209,19 +209,19 @@ jobs:
             --access-token="${RUSTCODE_RELEASE_ACCESS_TOKEN}"
 
   build-windows:
-    runs-on: windows-latest
+    runs-on: windows-2025
     # GitCode 冗余发布凭据（见 build-macos 说明）。
     env:
       RUSTCODE_RELEASE_ACCESS_TOKEN: ${{ secrets.RUSTCODE_RELEASE_ACCESS_TOKEN }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Setup Node (build embedded webui)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -255,7 +255,7 @@ jobs:
           tar -czf rustcode-${TAG_NAME}-windows-x64.tar.gz rustcode-${TAG_NAME}-windows-x64.exe
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows
           # 裸 .exe 同 macOS/Linux（打包阶段已 cd 到 dist，故此处路径相对仓库根）。
@@ -282,19 +282,19 @@ jobs:
             --access-token="${RUSTCODE_RELEASE_ACCESS_TOKEN}"
 
   build-freebsd:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # GitCode 冗余发布凭据（见 build-macos 说明）。
     env:
       RUSTCODE_RELEASE_ACCESS_TOKEN: ${{ secrets.RUSTCODE_RELEASE_ACCESS_TOKEN }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Setup Node (build embedded webui)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -338,7 +338,7 @@ jobs:
           tar -czf dist/rustcode-${TAG_NAME}-freebsd-arm64.tar.gz -C dist rustcode-${TAG_NAME}-freebsd-arm64
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: freebsd
           # 裸二进制与 install.sh 的下载路径同名同格式（FreeBSD 无 .exe）。
@@ -370,19 +370,19 @@ jobs:
     # success()，任一 build job 失败就又变成「静默跳过」——那正是本次要修的病灶。
     # 带 !cancelled() 后，构建不全时本 job 仍会运行，并被下面的产物守卫显式判失败。
     if: ${{ !cancelled() && (github.ref_type == 'tag' || inputs.publish == true) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
       # 本地 composite action 需要工作区文件，先 checkout；TAG_NAME 由它写入
       # $GITHUB_ENV，本 job 与三个构建 job 共用同一套解析（单一来源）。
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - uses: ./.github/actions/resolve-release-tag
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
@@ -421,7 +421,7 @@ jobs:
           fi
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           # 显式 tag_name 让「分支 ref + publish=true」也能发布（action-gh-release
           # 在分支 ref 上不会自行推断 tag）；tag 推送时它与既有 tag 同名，等价。
@@ -434,10 +434,10 @@ jobs:
 
   # 保留：distro-pm 特性门禁（与发布无关，仅验证 feature 可构建/测试）。
   distro-pm-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

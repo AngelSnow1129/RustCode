@@ -927,7 +927,9 @@ impl Default for Config {
             datalog: Default::default(),
             notifications: Default::default(),
             network: Default::default(),
-            auto_update: true,
+            // 默认关闭自动更新：升级只由用户手动执行 `rustcode upgrade` / `/upgrade`。
+            // 需要恢复启动自动下载/替换时显式设置 `auto_update = true`。
+            auto_update: false,
             lsp: Default::default(),
             auto_commit: false,
             subagent: Default::default(),
@@ -2347,6 +2349,13 @@ mod tests {
         SCHEDULE_CATCHUP_SECS_ENV, SCHEDULE_ENABLED_ENV, SCHEDULE_HISTORY_ENV,
         SCHEDULE_TICK_SECS_ENV,
     };
+
+    #[test]
+    fn default_config_disables_auto_update() {
+        // 默认仅手动更新：`rustcode upgrade` / `/upgrade` 才触发；启动与后台
+        // 自动下载/替换必须显式 `auto_update = true` 才启用。
+        assert!(!Config::default().auto_update);
+    }
 
     #[test]
     fn subagent_external_entries_deserialize_with_defaults() {

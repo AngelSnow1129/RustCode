@@ -29,6 +29,10 @@ impl TokenUsage {
     }
 }
 
+/// The provider's OPEN retry budget was exhausted before response headers.
+/// Terminal (`retryable=false`) so a runtime row never retries it again.
+pub const OPEN_TIMEOUT_CODE: &str = "open_timeout";
+
 /// A streaming failure surfaced by the provider. `retryable=true` =
 /// 429/5xx/timeout (the loop MAY retry later); `false` = terminal
 /// (auth/400/bad-request). The kernel does not retry here -- it only surfaces.

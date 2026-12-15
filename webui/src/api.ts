@@ -16,6 +16,31 @@ export function getToken(): string {
   return token;
 }
 
+/**
+ * A failed HTTP response named by status and the daemon's own message. Callers
+ * must show the reason instead of a bare `HTTP 409` or a JSON parse error from
+ * an error body cast to the success type.
+ */
+export class ApiCallError extends Error {
+  status: number;
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiCallError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** Read a successful JSON body, or throw an `ApiCallError` naming the failure. */
+async function readJson<T>(r: Response): Promise<T> {
+  if (!r.ok) {
+    const e = (await r.json().catch(() => ({}))) as { error?: string; code?: string };
+    throw new ApiCallError(e.error || `HTTP ${r.status} ${r.url}`, r.status, e.code);
+  }
+  return r.json() as Promise<T>;
+}
+
 export type SSEEvent =
   | { type: 'runtime_info'; provider: string; model: string }
   | { type: 'session_assigned'; session_id: string }
@@ -221,7 +246,10 @@ export async function respondPermission(
     },
     body: JSON.stringify({ session_id: sessionId, decision, tool_name: toolName }),
   });
-  return resp.json();
+  // A request that did not land throws: the card must stay up to be answered
+  // again. `success: false` means the question is already gone and is returned
+  // for the caller to close on.
+  return readJson<{ success: boolean; error?: string }>(resp);
 }
 
 export interface EnhancePromptResponse {
@@ -904,11 +932,21 @@ export async function setDefaultProvider(name: string): Promise<unknown> {
 
 // --- Filesystem browsing ---
 
+export interface FsFileMeta {
+  name: string;
+  /** File size in bytes. */
+  size: number;
+  /** True when the daemon's binary sniff (NUL / control-byte heuristic) flags the file. */
+  is_binary: boolean;
+}
+
 export interface FsListResult {
   path: string;
   dirs: string[];
   /** Regular files in the directory (webui file picker). */
   files?: string[];
+  /** 向后兼容新增：旧 daemon 不返回此字段，消费方须按可选处理。 */
+  file_meta?: FsFileMeta[];
 }
 
 export async function listDir(path: string): Promise<FsListResult> {
@@ -1226,18 +1264,23 @@ export async function postLiveCompact(): Promise<{ accepted: boolean }> {
 /** Ask the bound native runtime to resume an existing session. */
 export async function postLiveSwitchSession(
   sessionId: string,
-): Promise<{ ok: boolean; activeTurn: boolean; error?: string }> {
+): Promise<{ ok: boolean; activeTurn: boolean; error?: string; sessionId?: string; forkedFrom?: string }> {
   const resp = await fetch('/live/switch_session', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ session_id: sessionId }),
   });
   if (!resp.ok) throw new Error(`switch live session failed: ${resp.status}`);
-  const body = await resp.json() as { ok?: boolean; active_turn?: boolean; error?: string };
+  const body = await resp.json() as {
+    ok?: boolean; active_turn?: boolean; error?: string;
+    session_id?: string; forked_from?: string;
+  };
   return {
     ok: body.ok === true,
     activeTurn: body.active_turn === true,
     error: body.error,
+    sessionId: body.session_id,
+    forkedFrom: body.forked_from,
   };
 }
 

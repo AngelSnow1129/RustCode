@@ -104,6 +104,7 @@ export function DeleteDialog({ session, onClose, onDone }: DeleteDialogProps) {
         cause instanceof DeleteSessionError
           ? ({
               SESSION_IN_USE: t('delete.inUse'),
+              SESSION_BUSY: t('delete.busy'),
               SESSION_NOT_FOUND: t('delete.notFound'),
               INVALID_SESSION: t('delete.invalid'),
               DELETE_FAILED: t('delete.failed'),

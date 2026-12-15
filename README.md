@@ -280,6 +280,29 @@ sha256sum -c sha256sums.txt --ignore-missing
 
 升级下载走 `update_download_bases` 多源回退（主下载源 + `RUSTCODE_RELEASE_MIRRORS` 镜像 + 仓库 raw 兜底），任一源可用即成功。
 
+#### 手动更新（默认）：upgrade 已编译在程序内
+
+升级程序编入二进制（`crates/rustcode-updater/`）：拉取 `latest.json` → 按平台选产物 → 校验 SHA256 → 三段式替换可执行文件 → 失败可回退。
+
+**默认 `auto_update = false`：程序启动、后台都不会自动下载或替换二进制。** 只有显式运行命令才更新：
+
+- CLI：`rustcode upgrade [--force]`（`--force` 可重装当前版本）；`rustcode rollback` 回退。
+- TUI：`/upgrade`；`/upgrade rollback`（二进制旁保留 `.bak`）。
+- 如需恢复启动自动更新 + 后台轮询，显式设置 `auto_update = true`。
+
+平台中立构建的 manifest / 下载基址默认为空，`update_endpoint_configured()` 为 false；此时手动 `upgrade` 会提示"当前构建不支持自升级"而不联网（TUI/CLI 一致）。要连到你自己的 release 服务，运行时注入端点即可（无需改代码）：
+
+```bash
+# 下载基址与 install.sh 共用：未设 RUSTCODE_UPDATE_DOWNLOAD_BASE 时自动复用此变量
+export RUSTCODE_RELEASE_BASE="https://<your-host>/<repo>/releases/download"
+export RUSTCODE_UPDATE_MANIFEST_URL="https://<your-host>/<path>/latest.json"
+# 可选：主源慢/不可达时的镜像（install.sh 与 upgrade 都读此变量）
+export RUSTCODE_RELEASE_MIRRORS="https://<mirror-a>/...,https://<mirror-b>/..."
+rustcode upgrade          # 仅此命令触发更新；程序不会自行更新
+```
+
+发布侧由 `.github/workflows/build.yml` 在 `v*` tag 推送时交叉编译 8 个平台产物、创建 GitHub Release 并刷新 `latest.json` 与 `release/index.json`；`workflow_dispatch` 可只构建不发布（纯验证）。升级器只消费 CI 发布的产物，不自行构建——详见下方「开发循环基线」。
+
 ### 从源码构建
 
 ```bash

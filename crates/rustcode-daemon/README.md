@@ -372,6 +372,32 @@ curl -N -X POST http://127.0.0.1:13456/chat \
 
 ---
 
+### 文件系统
+
+#### `GET /fs/list?path=<dir>`
+
+列举目录下的直接子目录与文件（不递归、跳过隐藏项）。路径先经与 `/fs/read` 相同的边界鉴权：
+工作目录外拒绝（400）、敏感路径拒绝（403）、关闭鉴权时拒绝（403）。
+
+**响应：**
+
+```json
+{
+  "path": "/abs/normalized/dir",
+  "dirs": ["assets", "src"],
+  "files": ["README.md", "main.rs"],
+  "file_meta": [
+    { "name": "README.md", "size": 1234, "is_binary": false },
+    { "name": "main.rs", "size": 5678, "is_binary": false }
+  ]
+}
+```
+
+- `files` 与 `dirs` 是文件名字符串数组，为既有契约，保持不变。
+- `file_meta` 是向后兼容新增字段：每个普通文件带 `size`（字节）与 `is_binary`；`is_binary`
+  与 `/fs/read` 共用同一判据（前 8 KiB 出现 NUL 或超过 30% 控制字节即为 true）。单个文件不可读时
+  跳过该项，整体出错时该字段为 `[]`。旧 daemon 不返回此字段，消费方须按可选处理。
+
 ### Provider 管理
 
 #### `GET /providers`
@@ -415,7 +441,7 @@ curl -N -X POST http://127.0.0.1:13456/chat \
   "thinking_budget": 10000,
   "thinking_type": "enabled",
   "thinking_keep": "last",
-  "reasoning_history": "full",
+  "reasoning_history": "preserve",
   "skip_tls_verify": false,
   "set_default": true
 }
@@ -434,7 +460,7 @@ curl -N -X POST http://127.0.0.1:13456/chat \
 | `thinking_budget` | number | 否 | 思考预算（最低 1024） |
 | `thinking_type` | string | 否 | 思考类型 |
 | `thinking_keep` | string | 否 | 思考保留策略 |
-| `reasoning_history` | string | 否 | 推理历史策略 |
+| `reasoning_history` | string | 否 | 推理历史策略：仅接受 `include` / `exclude` / `preserve`（大小写/空格不敏感）；留空或省略 = 按模型名与 base URL 自动推断。其他值（如旧示例的 `full`）会被 fail-fast 拒绝并报错。 |
 | `skip_tls_verify` | boolean | 否 | 跳过 TLS 验证（默认 `false`） |
 | `set_default` | boolean | 否 | 设为默认 Provider（默认 `false`） |
 
@@ -459,7 +485,7 @@ curl -N -X POST http://127.0.0.1:13456/chat \
   "thinking_budget": 10000,
   "thinking_type": "enabled",
   "thinking_keep": "last",
-  "reasoning_history": "full",
+  "reasoning_history": "preserve",
   "skip_tls_verify": false
 }
 ```
@@ -486,7 +512,7 @@ curl -N -X POST http://127.0.0.1:13456/chat \
   "budget": 10000,
   "type": "enabled",
   "keep": "last",
-  "reasoning_history": "full"
+  "reasoning_history": "preserve"
 }
 ```
 

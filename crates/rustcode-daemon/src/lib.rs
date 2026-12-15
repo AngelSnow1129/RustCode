@@ -2921,9 +2921,12 @@ async fn delete_session(
             }
             Err(error) => match error {
                 crate::live_hub::HubError::ActiveTurn => {
+                    // Its active turn fails closed as SESSION_BUSY; a lease held
+                    // by anyone else (another rustcode, a /chat run here) as
+                    // SESSION_IN_USE.
                     return delete_session_api_error(
                         StatusCode::CONFLICT,
-                        "SESSION_IN_USE",
+                        "SESSION_BUSY",
                         t(Msg::DaemonApiSessionActiveTurn),
                     )
                     .into_response();
@@ -3362,6 +3365,7 @@ pub(crate) fn stop_reason_wire(reason: rustcode_kernel::event::StopReason) -> &'
         StopReason::ToolLoopDetected => "tool_loop_detected",
         StopReason::MaxContinuations => "max_continuations",
         StopReason::ProviderError => "provider_error",
+        StopReason::InternalError => "internal_error",
         StopReason::Timeout => "timeout",
         StopReason::Cancelled => "cancelled",
         StopReason::PromptRejected => "prompt_rejected",
@@ -3373,7 +3377,31 @@ pub(crate) fn stop_reason_wire(reason: rustcode_kernel::event::StopReason) -> &'
 
 #[cfg(test)]
 mod chat_event_type_tests {
+    #[test]
+    fn internal_agent_failure_has_a_distinct_wire_reason() {
+        assert_eq!(
+            super::stop_reason_wire(rustcode_kernel::event::StopReason::InternalError),
+            "internal_error"
+        );
+    }
+
     use super::{ChatEvent, ChatRuntimeProjector};
+
+    #[test]
+    fn a_turn_that_never_ended_is_reported_with_the_runtime_s_own_error() {
+        let mut projector = ChatRuntimeProjector::default();
+        let _ = projector.project_agent(rustcode_kernel::event::AgentEvent::Error {
+            message: "session \"s\" is already in use by another runtime".into(),
+            http_status: None,
+            code: None,
+            retryable: None,
+            ends_turn: false,
+        });
+        assert!(projector.unterminated_reason().contains("already in use"));
+        assert!(ChatRuntimeProjector::default()
+            .unterminated_reason()
+            .contains("closed before turn terminal"));
+    }
 
     #[test]
     fn runtime_info_serializes_the_exact_resolved_selection() {
@@ -4284,6 +4312,18 @@ impl ChatRuntimeProjector {
     fn finish(&mut self) -> Option<ChatEvent> {
         self.artifacts.finish()
     }
+
+    /// What to say when the runtime went away without ending the turn.
+    ///
+    /// The runtime's own error, when it said one: a runtime that could not
+    /// start (the session in use by another rustcode, say) reports why as a
+    /// non-terminal error, which is shown only as a warning — and the generic
+    /// line stood in red over the real reason.
+    fn unterminated_reason(&mut self) -> String {
+        self.last_error
+            .take()
+            .unwrap_or_else(|| "coding runtime event stream closed before turn terminal".into())
+    }
 }
 
 /// POST /chat - Stream chat response with SSE
@@ -4860,7 +4900,7 @@ async fn process_chat_request(
             let _ = event_tx.send(event);
         }
         let _ = event_tx.send(ChatEvent::Error {
-            message: "coding runtime event stream closed before turn terminal".into(),
+            message: projector.unterminated_reason(),
         });
     }
 
@@ -5726,39 +5766,88 @@ struct WebuiHandle {
 
 static WEBUI: std::sync::Mutex<Option<WebuiHandle>> = std::sync::Mutex::new(None);
 
-/// 从 `start_port` 起尝试绑定 `host`，遇 `AddrInUse` 递增端口，直到成功或试满
-/// `max_tries` 个端口。返回已绑定的监听器与其真实端口（取自 `local_addr`，
-/// 故 `start_port == 0` 时也会回填 OS 分配的端口）。其他绑定错误立即返回。
+/// The port this process's webui is serving on, while it is serving.
+///
+/// `None` when it never started (the bind failed) or has stopped since — which
+/// `rustcode webui` asks so that it exits instead of staying up with nothing
+/// listening, the shape that let a launcher script pile up idle processes.
+pub fn webui_port() -> Option<u16> {
+    let guard = WEBUI.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .filter(|handle| !handle.abort.is_finished())
+        .map(|handle| handle.port)
+}
+
+/// What to try when a port cannot be bound for a reason other than being in
+/// use. On Windows that is usually WSAEACCES (10013): the port sits in a range
+/// reserved for Hyper-V / WSL / Docker (WinNAT), which moves on a reboot or a
+/// network service restart. Retained when the bounded port scan is exhausted.
+fn bind_failure_hint(error: &anyhow::Error) -> &'static str {
+    let denied = error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+        e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(10013)
+    });
+    if !denied {
+        return "";
+    }
+    "。这个端口可能落在 Windows 的保留端口范围里（Hyper-V / WSL / Docker 会保留，重启后会变），\
+     可在 PowerShell 运行 `netsh int ipv4 show excludedportrange protocol=tcp` 查看，\
+     并用 `--port` 换一个不在范围内的端口。"
+}
+
+/// 从 `start_port` 起尝试绑定 `host`，遇端口占用或 Windows 10013 递增端口，直到
+/// 成功或试满 `max_tries` 个端口。返回已绑定的监听器与其真实端口（取自
+/// `local_addr`，故 `start_port == 0` 时也会回填 OS 分配的端口）。其他错误立即返回。
 async fn bind_scanning(
     host: &str,
     start_port: u16,
     max_tries: u16,
 ) -> anyhow::Result<(tokio::net::TcpListener, u16)> {
+    bind_scanning_with(host, start_port, max_tries, cfg!(windows), |addr| {
+        tokio::net::TcpListener::bind(addr)
+    })
+    .await
+}
+
+async fn bind_scanning_with<B, F>(
+    host: &str,
+    start_port: u16,
+    max_tries: u16,
+    windows: bool,
+    mut bind: B,
+) -> anyhow::Result<(tokio::net::TcpListener, u16)>
+where
+    B: FnMut(String) -> F,
+    F: std::future::Future<Output = std::io::Result<tokio::net::TcpListener>>,
+{
     let mut last_err: Option<std::io::Error> = None;
     for offset in 0..max_tries {
         let Some(port) = start_port.checked_add(offset) else {
             break; // 触及 u16 上限
         };
         let addr = format!("{host}:{port}");
-        match tokio::net::TcpListener::bind(&addr).await {
+        match bind(addr).await {
             Ok(listener) => {
                 let actual = listener.local_addr()?.port();
                 return Ok((listener, actual));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AddrInUse
+                    || (windows && e.raw_os_error() == Some(10013)) =>
+            {
                 last_err = Some(e);
                 continue;
             }
-            // 非"端口占用"错误（权限、地址非法等）无法靠换端口解决，立即返回。
+            // 其他权限、地址等错误不当作端口不可用，立即返回。
             Err(e) => return Err(e.into()),
         }
     }
-    Err(anyhow::anyhow!(
-        "no free port in [{}, {}){}",
-        start_port,
-        start_port.saturating_add(max_tries),
-        last_err.map(|e| format!(": {e}")).unwrap_or_default()
-    ))
+    let error = last_err
+        .map(anyhow::Error::from)
+        .unwrap_or_else(|| anyhow::anyhow!("no ports attempted"));
+    Err(error.context(format!(
+        "no free port after at most {max_tries} attempts from {host}:{start_port}"
+    )))
 }
 
 /// 探测本机主用的非回环 IPv4（用 UDP connect 选路，不实际发包）。绑定非回环地址
@@ -5850,10 +5939,14 @@ pub async fn ensure_server_and_open(
         let (listener, actual_port) = match bind_scanning(host, port, 100).await {
             Ok(v) => v,
             Err(e) => {
+                // Into the log as well as the answer: `rustcode webui` run from
+                // a script prints the answer where nobody reads it, and a failed
+                // start used to leave nothing in the log at all.
+                tracing::error!(target: "rustcode::webui", %host, port, error = %format!("{e:#}"), "webui failed to bind");
                 return t(Msg::WebuiBindFailed {
                     host,
                     port,
-                    error: &e.to_string(),
+                    error: &format!("{e:#}{}", bind_failure_hint(&e)),
                 })
                 .into_owned();
             }
@@ -6053,7 +6146,7 @@ pub async fn ensure_tunnel_server(host: &str, port: u16) -> Result<(String, u16,
         t(Msg::AppServerBindFailed {
             host,
             port,
-            error: &e.to_string(),
+            error: &format!("{e:#}"),
         })
         .into_owned()
     })?;
@@ -6483,6 +6576,40 @@ pub fn list_files(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
     Ok(out)
 }
 
+/// 与 `list_files` 同样的筛选语义（跳过目录与隐藏项），但为每个普通文件附带
+/// `size` 与 `is_binary`。`is_binary` 复用 `fs_boundary::file_is_binary`，与
+/// `/fs/read` 的二进制门禁同一判据。单个文件不可读时跳过该项，不影响枚举。
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+pub struct FsFileMeta {
+    pub name: String,
+    pub size: u64,
+    pub is_binary: bool,
+}
+
+pub fn list_file_meta(dir: &std::path::Path) -> anyhow::Result<Vec<FsFileMeta>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let is_binary = rustcode_capabilities::fs_boundary::file_is_binary(&entry.path())
+            .unwrap_or(false);
+        out.push(FsFileMeta { name, size: metadata.len(), is_binary });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
 #[derive(serde::Deserialize)]
 pub struct FsListQuery {
     pub path: String,
@@ -6558,6 +6685,8 @@ async fn fs_list(State(state): State<AppState>, Query(q): Query<FsListQuery>) ->
             "dirs": dirs,
             // 文件列表供 webui 文件选择器使用；出错则空数组（不影响目录浏览）。
             "files": list_files(&dir).unwrap_or_default(),
+            // 新增：大小与二进制标记。与 `files` 并列，旧客户端忽略即可（向后兼容）。
+            "file_meta": list_file_meta(&dir).unwrap_or_default(),
         }))
         .into_response(),
         Err(e) => json_error(StatusCode::BAD_REQUEST, format!("{e}")).into_response(),
@@ -6987,6 +7116,87 @@ pub struct ServerOpts {
     pub daemon_token_file: Option<String>,
 }
 
+// ── Schedule read-only surface (G13) ──────────────────────────────────────────
+//
+// WebUI-side read-only projection of the scheduled-task registry. The write path
+// lives in the CLI ("rustcode schedule ...") and the TUI ("/schedule ..."); this
+// closes the G13 gap where WebUI users had NO schedule surface at all. Both
+// endpoints are pure reads: no storage writes, no lifecycle, no second state
+// machine. The registry itself is daemon-global (resolved inside
+// "rustcode_config::schedule"), so -- unlike "/fs/*" -- these handlers need no
+// "State"/session root.
+
+/// Default number of run records returned by "/schedule/tasks/:id/runs".
+const SCHEDULE_RUNS_DEFAULT_LIMIT: usize = 20;
+/// Hard upper bound for "?limit=" -- a mistyped huge value must not dump the
+/// whole ledger into one response.
+const SCHEDULE_RUNS_MAX_LIMIT: usize = 100;
+
+/// "GET /schedule/tasks" -- every registered task, serialised verbatim (the same
+/// "ScheduleTask" serde the on-disk JSON uses). Empty registry -> an empty array.
+async fn schedule_tasks() -> impl IntoResponse {
+    // "schedule::list()" is a synchronous directory walk; keep it off the async
+    // runtime (same treatment as "fs_search"'s "search_blocking").
+    let tasks = tokio::task::spawn_blocking(rustcode_config::schedule::list)
+        .await
+        .unwrap_or_default();
+    Json(tasks).into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub struct ScheduleRunsQuery {
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+impl ScheduleRunsQuery {
+    /// Resolve "?limit=" into a concrete page size. Pure so it is unit-testable
+    /// without a server (mirrors the "search_at_mention" split).
+    ///
+    /// - absent -> the default page;
+    /// - "1..=MAX" -> as-is;
+    /// - above MAX -> clamped (a typo'd huge value is a page-size hint, not an
+    ///   error -- silently truncating a READ is safe);
+    /// - "0" -> explicit error (AGENTS.md: fail loud on nonsense input rather
+    ///   than guessing a default the caller did not ask for).
+    fn resolved_limit(&self) -> Result<usize, String> {
+        match self.limit {
+            None => Ok(SCHEDULE_RUNS_DEFAULT_LIMIT),
+            Some(0) => Err("limit must be >= 1".to_string()),
+            Some(n) => Ok((n as usize).min(SCHEDULE_RUNS_MAX_LIMIT)),
+        }
+    }
+}
+
+/// "GET /schedule/tasks/:id/runs?limit=N" -- the task's most recent run records
+/// (in the order "schedule::list_runs" returns them). 404 when the task does not
+/// exist -- a typo'd id must not read as "no runs yet".
+async fn schedule_task_runs(
+    Path(id): Path<String>,
+    Query(q): Query<ScheduleRunsQuery>,
+) -> impl IntoResponse {
+    let limit = match q.resolved_limit() {
+        Ok(limit) => limit,
+        Err(message) => return json_error(StatusCode::BAD_REQUEST, message).into_response(),
+    };
+    let exists_id = id.clone();
+    let exists =
+        tokio::task::spawn_blocking(move || rustcode_config::schedule::load(&exists_id).is_ok())
+            .await;
+    if !matches!(exists, Ok(true)) {
+        return json_error(StatusCode::NOT_FOUND, "task not found").into_response();
+    }
+    let runs = tokio::task::spawn_blocking(move || {
+        rustcode_config::schedule::list_runs(&id)
+            .into_iter()
+            .take(limit)
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    Json(runs).into_response()
+}
+
 /// Build and run the axum server until a shutdown signal is received.
 ///
 /// Shared by the standalone `rustcode-daemon` binary and (in the future) the
@@ -7167,6 +7377,10 @@ pub async fn run_server(opts: ServerOpts) -> anyhow::Result<()> {
         // directory; refuses with auth off. See
         // `docs/plans/2026-09-25-file-surface-security.md` (F4).
         .route("/fs/read", get(fs_read))
+        // Schedule read-only API (G13): the WebUI projection of the task
+        // registry + run ledger. Writes stay in the CLI/TUI.
+        .route("/schedule/tasks", get(schedule_tasks))
+        .route("/schedule/tasks/:id/runs", get(schedule_task_runs))
         // MCP API
         .route("/mcp/status", get(mcp_status))
         .route("/mcp/reload", post(mcp_reload))
@@ -9871,6 +10085,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[test]
+    fn list_file_meta_reports_size_and_binary() {
+        let tmp = std::env::temp_dir().join(format!("rustcode_file_meta_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("a.txt"), b"hello").unwrap();
+        std::fs::write(tmp.join("b.bin"), [0xFF, 0x00, 0x10]).unwrap();
+        std::fs::write(tmp.join(".hidden"), b"hidden").unwrap();
+        std::fs::create_dir_all(tmp.join("subdir")).unwrap();
+
+        let meta = list_file_meta(&tmp).unwrap();
+        assert_eq!(meta.len(), 2, "隐藏项与目录须被跳过");
+        assert_eq!(meta[0], FsFileMeta { name: "a.txt".into(), size: 5, is_binary: false });
+        assert_eq!(meta[1], FsFileMeta { name: "b.bin".into(), size: 3, is_binary: true });
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // `/schedule/tasks/:id/runs` page-size resolution: the pure core of the
+    // read-only schedule surface (G13). Handler bodies are glue over
+    // `schedule::list()/load()/list_runs()`; the only local logic worth pinning
+    // is the limit policy -- default / clamp / loud-zero.
+    #[test]
+    fn schedule_runs_limit_policy() {
+        let q = |limit: Option<u32>| ScheduleRunsQuery { limit };
+        // Absent -> default page.
+        assert_eq!(q(None).resolved_limit(), Ok(20));
+        // In-range -> verbatim.
+        assert_eq!(q(Some(1)).resolved_limit(), Ok(1));
+        assert_eq!(q(Some(100)).resolved_limit(), Ok(100));
+        // Above the cap -> clamped (a typo'd huge value is a hint, not an error).
+        assert_eq!(q(Some(101)).resolved_limit(), Ok(100));
+        assert_eq!(q(Some(u32::MAX)).resolved_limit(), Ok(100));
+        // Zero -> explicit error, never a silent default.
+        assert!(q(Some(0)).resolved_limit().is_err());
+    }
     // `/fs/search` core: a `@`-mention token must resolve to cross-level,
     // gitignore-aware matches (the fuzzy behavior the webui was missing), shaped
     // as `{path, is_dir}` relative to the search dir. Mirrors the CLI popup.
@@ -9914,6 +10164,22 @@ mod tests {
         assert_eq!(listener.local_addr().unwrap().port(), port);
     }
 
+    #[test]
+    fn a_refused_port_is_told_where_to_look_and_others_are_not() {
+        let denied =
+            anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(bind_failure_hint(&denied).contains("excludedportrange"));
+        let wsaeacces = anyhow::Error::from(std::io::Error::from_raw_os_error(10013));
+        if cfg!(windows) {
+            assert!(bind_failure_hint(&wsaeacces).contains("excludedportrange"));
+        }
+        let unavailable = anyhow::Error::from(std::io::Error::from(
+            std::io::ErrorKind::AddrNotAvailable,
+        ));
+        assert_eq!(bind_failure_hint(&unavailable), "");
+        assert_eq!(bind_failure_hint(&anyhow::anyhow!("no free port")), "");
+    }
+
     #[tokio::test]
     async fn bind_scanning_skips_occupied_port() {
         // Hold a port, then scan starting at it -> must skip to a higher free port.
@@ -9924,6 +10190,28 @@ mod tests {
         assert!(port > busy);
         drop(listener);
         drop(occupied);
+    }
+
+    #[tokio::test]
+    async fn bind_scanning_skips_an_entire_windows_reserved_range() {
+        // Windows WSAEACCES (10013) marks a reserved range, not a single port:
+        // the whole block must be skipped, not just the first refused one.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let available = listener.local_addr().unwrap().port();
+        let mut available_listener = Some(listener);
+        let mut attempts = Vec::new();
+        let (_, port) = bind_scanning_with("127.0.0.1", 13457, 100, true, |addr| {
+            attempts.push(addr.clone());
+            std::future::ready(if addr == format!("127.0.0.1:{available}") {
+                Ok(available_listener.take().unwrap())
+            } else {
+                Err(std::io::Error::from_raw_os_error(10013))
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(port, available);
+        assert!(attempts.len() > 2, "a reserved block was skipped");
     }
 
     #[test]

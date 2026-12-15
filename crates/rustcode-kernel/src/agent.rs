@@ -781,6 +781,32 @@ pub struct Outcome {
     pub policy_intervention: Option<PolicyIntervention>,
 }
 
+/// Channel closure is not a completion contract. Keep partial work, but never
+/// let a missing terminal or a failed task inherit Outcome's successful default.
+fn finish_one_shot(
+    mut outcome: Outcome,
+    terminal: bool,
+    joined: Result<(), tokio::task::JoinError>,
+) -> Outcome {
+    let failure = match joined {
+        Err(error) if error.is_panic() => Some(format!("agent task panicked: {error}")),
+        Err(error) => Some(format!("agent task cancelled or aborted: {error}")),
+        Ok(()) if !terminal => Some("agent task ended without a TurnComplete event".into()),
+        Ok(()) => None,
+    };
+    if let Some(failure) = failure {
+        outcome.stop = StopReason::InternalError;
+        outcome.error = Some(match outcome.error.take() {
+            Some(previous) => format!("{failure}; previous error: {previous}"),
+            None => failure,
+        });
+        outcome.http_status = None;
+        outcome.error_code = Some("internal_error".into());
+        outcome.provider_retryable = None;
+    }
+    outcome
+}
+
 /// Auto-response policy for the one-shot adapter (no human in the loop).
 #[derive(Clone, Copy)]
 pub enum AutoRespond {
@@ -1001,7 +1027,23 @@ impl Agent {
             images: vec![],
         });
         let mut outcome = Outcome::default();
-        while let Some(ev) = handle.events.recv().await {
+        let mut terminal = false;
+        let mut joined = None;
+        loop {
+            let ev = tokio::select! {
+                // Drain queued output and the terminal before observing task
+                // completion. A retained RequestCtx must not keep a failed
+                // task waiting forever for its event channel to close.
+                biased;
+                ev = handle.events.recv() => ev,
+                result = &mut handle.task => {
+                    joined = Some(result);
+                    break;
+                }
+            };
+            let Some(ev) = ev else {
+                break;
+            };
             match ev {
                 AgentEvent::TextDelta(t) => outcome.text.push_str(&t),
                 AgentEvent::ToolResult { result } => outcome.tool_results.push(result),
@@ -1037,14 +1079,18 @@ impl Agent {
                 }
                 AgentEvent::TurnComplete { reason } => {
                     outcome.stop = reason;
+                    terminal = true;
                     let _ = handle.commands.send(AgentCommand::Shutdown);
                     break;
                 }
                 _ => {}
             }
         }
-        let _ = handle.task.await;
-        outcome
+        let joined = match joined {
+            Some(result) => result,
+            None => handle.task.await,
+        };
+        finish_one_shot(outcome, terminal, joined)
     }
 }
 
@@ -6051,5 +6097,42 @@ mod synthetic_send_tests {
 
         handle.commands.send(AgentCommand::Shutdown).unwrap();
         let _ = handle.task.await;
+    }
+}
+
+
+#[cfg(test)]
+mod one_shot_task_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_tasks_and_missing_terminals_cannot_be_success() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        let failed = finish_one_shot(Outcome::default(), false, task.await);
+        assert_eq!(failed.stop, StopReason::InternalError);
+        assert!(failed.error.unwrap().contains("cancelled"));
+        assert_eq!(failed.error_code.as_deref(), Some("internal_error"));
+        let missing = finish_one_shot(Outcome::default(), false, Ok(()));
+        assert_eq!(missing.stop, StopReason::InternalError);
+        assert!(missing.error.unwrap().contains("TurnComplete"));
+    }
+
+    #[tokio::test]
+    async fn a_task_panic_after_a_terminal_still_reports_failure_and_keeps_progress() {
+        let task = tokio::spawn(async { panic!("panic after terminal") });
+        let failed = finish_one_shot(
+            Outcome {
+                text: "saved text".into(),
+                error: Some("earlier error".into()),
+                ..Default::default()
+            },
+            true,
+            task.await,
+        );
+        assert_eq!(failed.stop, StopReason::InternalError);
+        assert_eq!(failed.text, "saved text");
+        let error = failed.error.unwrap();
+        assert!(error.contains("panic after terminal") && error.contains("earlier error"));
     }
 }

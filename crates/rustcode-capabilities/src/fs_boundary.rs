@@ -188,6 +188,19 @@ pub fn read_text_file(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Sniff whether a file is binary using the SAME gate as [`read_text_file`]
+/// ([`looks_binary`]): first 8 KiB, any NUL byte or >30% non-text control bytes.
+/// Exposed so directory enumeration (`/fs/list`) can report `is_binary` without
+/// duplicating the heuristic. Returns an I/O error only when the file cannot be
+/// opened/read at all.
+pub fn file_is_binary(path: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = [0u8; 8192];
+    let n = file.read(&mut buf)?;
+    Ok(looks_binary(&buf[..n]))
+}
+
 /// Authorize a directory CREATION.
 ///
 /// Deliberately does **not** apply root confinement: `/fs/mkdir` backs the project

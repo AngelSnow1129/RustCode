@@ -485,6 +485,8 @@ pub(super) fn zh_cn(msg: Msg<'_>) -> Cow<'static, str> {
             "未选中会话".into(),
         Msg::SessionPickerHint =>
             "↑↓ 移动 . Enter 打开 . Ctrl+D[x]2 删除 . 输入内容搜索 . Esc 取消".into(),
+        Msg::PasswordPromptHint =>
+            "🔒 命令在请求密码 . 输入不显示、不留存 . Enter 提交 . Esc 取消".into(),
         Msg::SessionPickerTitle { n, total, project } =>
             format!("恢复会话（{n}/{total} . {project}）").into(),
         Msg::SessionPickerTitleBare =>
@@ -1972,6 +1974,7 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
         Msg::WebuiOpenManually { url } => format!("请手动在浏览器打开：{url}").into(),
         Msg::WebuiBindFailed { host, port, error } =>
             format!("webui 启动失败：{host}:{port} 起的端口绑定失败（{error}）").into(),
+        Msg::WebuiServerStopped => "webui 服务已停止，进程退出。".into(),
         Msg::WebuiRebindHint { bound_host, host } => format!(
             "\n（webui 已在运行，绑定 {bound_host}；如需改绑 {host}，请先 /webui stop 再重试）"
         )
@@ -3054,7 +3057,7 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
         Msg::DaemonApiSessionNotFound => "未找到会话".into(),
         Msg::DaemonApiSearchEmpty => "搜索关键字不能为空".into(),
         Msg::DaemonApiSessionActive =>
-            "该会话正在使用中。请切换到或新建另一个会话后重试。".into(),
+            "这个会话还在别处打开着：另一个 RustCode 进程，或者这里还有任务没跑完。关掉那边或等任务结束后再试。".into(),
         Msg::DaemonApiDeleteNotFound => "未找到该会话。".into(),
         Msg::DaemonApiDeleteInvalidId => "会话标识符无效。".into(),
         Msg::DaemonApiDeleteFailed => "删除会话失败。详情请查看 RustCode 日志。".into(),

@@ -474,6 +474,8 @@ function AddAccountModelsDialog({
   const [discovering, setDiscovering] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 防止「添加」在 state 更新前被快速双击重复提交（disabled 异步生效有窗口）。
+  const savingRef = useRef(false);
   const account = accounts.find((candidate) => candidate.id === accountId);
   const existingWireModels = new Set(
     providers
@@ -514,6 +516,7 @@ function AddAccountModelsDialog({
   };
 
   const save = async () => {
+    if (savingRef.current) return;
     const manual = manualModel.trim();
     const wireModels = [...selected];
     if (manual && !wireModels.includes(manual)) wireModels.push(manual);
@@ -521,6 +524,7 @@ function AddAccountModelsDialog({
       setError(t('settings.selectAtLeastOneModel'));
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
@@ -540,12 +544,13 @@ function AddAccountModelsDialog({
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <SettingsModal title={t('settings.addModel')} hideFooter onClose={onClose}>
+    <SettingsModal title={t('settings.addModel')} hideFooter cardClass="model-add-modal" onClose={onClose}>
       <div class="field-group add-model-form">
         <div class="add-model-field">
           <label class="add-model-label">{t('settings.providerAccount')}</label>
@@ -572,13 +577,14 @@ function AddAccountModelsDialog({
             </span>
           )}
         </div>
-        <div class="add-model-field">
+        <div class="add-model-field add-model-field-model">
           <div class="add-model-label-row">
             <label class="add-model-label">{t('settings.models')}</label>
             <button class="provider-action-btn" type="button" disabled={discovering} onClick={() => void discover()}>
               {discovering ? t('settings.fetchingModels') : t('settings.fetchModels')}
             </button>
           </div>
+          {discovering && <div class="model-discovery-loading">{t('settings.fetchingModels')}…</div>}
           {models && models.length > 0 && (
             <div class="model-discovery-picker model-discovery-picker-multi">
               <input
@@ -592,6 +598,9 @@ function AddAccountModelsDialog({
                 {t('settings.selectedModels', { count: selected.length })}
               </div>
               <div class="model-discovery-results">
+                {visible.length === 0 && (
+                  <div class="model-discovery-empty">{t('settings.noMatchingModels')}</div>
+                )}
                 {visible.map((candidate) => {
                   const checked = selectedSet.has(candidate.id);
                   const selectionId = `${accountId}/${candidate.id}`;
@@ -600,8 +609,9 @@ function AddAccountModelsDialog({
                   return (
                     <button
                       key={candidate.id}
-                      class={'model-discovery-option' + (checked ? ' active' : '')}
+                      class={'model-discovery-option model-discovery-option-multi' + (checked ? ' active' : '')}
                       type="button"
+                      aria-pressed={checked}
                       disabled={exists}
                       onClick={() => setSelected((current) => (
                         current.includes(candidate.id)
@@ -612,9 +622,13 @@ function AddAccountModelsDialog({
                       <span class="model-discovery-checkbox" aria-hidden="true">
                         {checked ? '✓' : ''}
                       </span>
-                      <span>{candidate.name ?? candidate.id}</span>
-                      {candidate.name && <code>{candidate.id}</code>}
-                      {exists && <small>{t('settings.alreadyAdded')}</small>}
+                      <span class="model-discovery-info">
+                        <span class="model-discovery-name">{candidate.name ?? candidate.id}</span>
+                        {candidate.name && (
+                          <code class="model-discovery-id" title={candidate.id}>{candidate.id}</code>
+                        )}
+                      </span>
+                      {exists && <small class="model-discovery-exists">{t('settings.alreadyAdded')}</small>}
                     </button>
                   );
                 })}

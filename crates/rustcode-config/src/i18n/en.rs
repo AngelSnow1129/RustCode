@@ -515,6 +515,8 @@ pub(super) fn en(msg: Msg<'_>) -> Cow<'static, str> {
             "No session selected".into(),
         Msg::SessionPickerHint =>
             "↑↓ move . Enter open . Ctrl+D[x]2 delete . Type to search . Esc cancel".into(),
+        Msg::PasswordPromptHint =>
+            "🔒 A command is asking for a password . not shown, not kept . Enter send . Esc cancel".into(),
         Msg::SessionPickerTitle { n, total, project } =>
             format!("Resume session ({n}/{total} . {project})").into(),
         Msg::SessionPickerTitleBare =>
@@ -2047,6 +2049,7 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
             format!("Open this URL manually in your browser: {url}").into(),
         Msg::WebuiBindFailed { host, port, error } =>
             format!("webui failed to start: port bind for {host}:{port} failed ({error})").into(),
+        Msg::WebuiServerStopped => "webui server stopped; exiting.".into(),
         Msg::WebuiRebindHint { bound_host, host } => format!(
             "\n(webui is already running, bound to {bound_host}; to rebind to {host}, run /webui stop first)"
         )
@@ -3200,7 +3203,7 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
         Msg::DaemonApiSessionNotFound => "Session not found".into(),
         Msg::DaemonApiSearchEmpty => "Search keyword cannot be empty".into(),
         Msg::DaemonApiSessionActive =>
-            "This session is active. Switch to or create another session, then try again.".into(),
+            "This session is open elsewhere: in another RustCode process, or still running a task here. Close it there or let the task finish, then try again.".into(),
         Msg::DaemonApiDeleteNotFound => "The session was not found.".into(),
         Msg::DaemonApiDeleteInvalidId => "The session identifier is invalid.".into(),
         Msg::DaemonApiDeleteFailed =>

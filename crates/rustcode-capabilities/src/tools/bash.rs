@@ -431,6 +431,9 @@ fn shell_tool_description(
              PATHS: bash treats `\\` as an escape, so a Windows path like `C:\\Windows` is \
              mangled -- use forward slashes (`C:/Windows`) or POSIX form (`/c/Windows`). \
              Relative paths work (the working directory is already set).\n\
+             GNU tools in /usr/bin and /bin take priority over Windows names such as \
+             find/sort. To run a Windows version, use its explicit path \
+             (e.g. C:/Windows/System32/find.exe).\n\
              Windows-native tools (where, reg, tasklist, sc) are still callable by name. Do \
              NOT emit cmd.exe builtins (`dir`, `type`, `copy`, `%VAR%`) -- use their bash \
              equivalents (`ls`, `cat`, `cp`, `$VAR`) or the dedicated file tools above.\n\
@@ -449,8 +452,10 @@ fn shell_tool_description(
         () => {
             "\n\
              Interactive password prompts ARE supported here: a command that needs a \
-             password (e.g. `ssh user@host`, `sudo ...`) surfaces a SECURE prompt for the \
-             USER to type it -- you never see or handle the password. Just run the command \
+             password (e.g. `ssh user@host`, `sudo ...`) turns the user's input box into a \
+             masked password field for them to type it -- you never see or handle the \
+             password. Tell the user to type it into the input box (not to wait for a \
+             pop-up). Just run the command \
              normally. Do NOT assume the shell is non-interactive, do NOT add \
              `-o BatchMode=yes` / `-n` / `</dev/null`, and do NOT avoid or give up on such \
              commands. Such a command BLOCKS until the user answers the prompt, so pass a \
@@ -939,13 +944,21 @@ fn rewrite_nul_redirect(command: &str) -> Cow<'_, str> {
     Cow::Owned(result)
 }
 
+/// Set lookup order inside MSYS bash, after it has converted the inherited
+/// Windows PATH. Keep native tools reachable behind the POSIX tools, without
+/// mixing Windows semicolon paths with MSYS colon paths in the parent process.
+#[cfg(any(windows, test))]
+fn windows_bash_script(command: &str) -> String {
+    format!("export PATH=\"/usr/bin:/bin${{PATH:+:$PATH}}\";\n{command}")
+}
+
 /// Windows shell selection. Returns `Ok(Command)` ready to spawn, or `Err(reason)` when
 /// the command contains bash constructs that neither bash (absent) nor cmd.exe can handle
 /// safely -- the caller surfaces that as a clear tool error so the model can rewrite.
 #[cfg(windows)]
 fn build_command(command: &str) -> Result<tokio::process::Command, String> {
     if let Some(bash) = detect_windows_bash() {
-        // Bash available (Git Bash / WSL / MSYS2) -- route through it, unifying with
+        // Bash available (Git Bash / MSYS2) -- route through it, unifying with
         // the Unix path. `bash -c "<script>"` honors bash quoting exactly as the model
         // expects; no silent corruption of `$()`, inline Python, or multi-line strings.
         // Rewrite the cmd.exe idiom `> nul` -> `> /dev/null` first: under Git Bash `nul`
@@ -953,7 +966,7 @@ fn build_command(command: &str) -> Result<tokio::process::Command, String> {
         // the cwd (see `rewrite_nul_redirect`).
         let command = rewrite_nul_redirect(command);
         let mut cmd = tokio::process::Command::new(bash);
-        cmd.arg("-c").arg(command.as_ref());
+        cmd.arg("-c").arg(windows_bash_script(command.as_ref()));
         return Ok(cmd);
     }
     // No bash -- cmd.exe fallback. Guard against constructs cmd.exe will silently corrupt
@@ -2827,6 +2840,13 @@ fn apply_askpass_env_sets_sudo_ssh_vars() {
 mod tests {
     use super::*;
     use rustcode_kernel::tool::ToolContext;
+
+    #[test]
+    fn windows_bash_setup_prefers_posix_tools_and_keeps_inherited_tools() {
+        let script = windows_bash_script("find . -name x");
+        assert!(script.starts_with("export PATH=\"/usr/bin:/bin${PATH:+:$PATH}\";\n"));
+        assert!(script.ends_with("find . -name x"));
+    }
 
     // `run_shell` -- the streaming shell executor (owned here since bridge's `!cmd` handler
     // moved off `core::tool::bash`). Direct unit coverage of capture/exit/streaming/UTF-8.

@@ -12,16 +12,23 @@ use std::sync::Arc;
 /// byte-identical (prompt-prefix caching), same rationale as the kernel ToolRegistry.
 pub struct SkillRegistry {
     skills: BTreeMap<String, Arc<Skill>>,
+    /// Flat `*.md` slash commands, kept separately so a command never replaces
+    /// a same-named directory `SKILL.md` in the skill index used by /skills and
+    /// the model tools. Direct `/name` invocation reads this map.
+    commands: BTreeMap<String, Arc<Skill>>,
 }
 
 impl SkillRegistry {
     pub fn new() -> Self {
         Self {
             skills: BTreeMap::new(),
+            commands: BTreeMap::new(),
         }
     }
 
-    /// Load from `dirs` in LOW->HIGH priority order (a later dir's same-named skill wins).
+    /// Load from `dirs` in LOW->HIGH priority order within each template kind.
+    /// Directory skills and flat commands have separate indexes; only directory
+    /// skills are available to /skills and model tools.
     /// Each dir is scanned for flat `*.md` files AND `*/SKILL.md` subdirectories; parse
     /// failures are skipped.
     pub fn load(dirs: &[PathBuf]) -> Self {
@@ -57,7 +64,10 @@ impl SkillRegistry {
             if p.is_file() {
                 if depth == 0 && p.extension().and_then(|e| e.to_str()) == Some("md") {
                     if let Ok(s) = parse_skill_file(&p, namespace) {
-                        self.skills.insert(s.name.clone(), Arc::new(s));
+                        // Flat markdown is a slash command only. It never enters
+                        // the skill index used by /skills and the model tools;
+                        // direct /name invocation reads `commands`.
+                        self.commands.insert(s.name.clone(), Arc::new(s));
                     }
                 }
             } else if p.is_dir() {
@@ -95,6 +105,13 @@ impl SkillRegistry {
     pub fn get(&self, name: &str) -> Option<Arc<Skill>> {
         if let Some(skill) = self.skills.get(name) {
             return Some(skill.clone());
+        }
+        // A standard, unnamespaced skill gets a qualified menu alias when its
+        // bare slash name belongs to a separate flat command.
+        if let Some(bare) = name.strip_prefix("skills:") {
+            if let Some(skill) = self.skills.get(bare) {
+                return Some(skill.clone());
+            }
         }
         if name.contains(':') {
             return None;
@@ -148,6 +165,7 @@ impl SkillRegistry {
     /// uses -- so no parse warnings are collected.
     pub fn reload(&mut self, working_dir: &Path) -> Vec<String> {
         self.skills.clear();
+        self.commands.clear();
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         for dir in runtime_skill_dirs(&home, working_dir) {
             self.load_dir(&dir, Some("skills"));
@@ -162,6 +180,12 @@ impl SkillRegistry {
             .values()
             .map(|s| s.as_ref())
             .filter(|s| s.user_invocable)
+    }
+
+    /// Direct slash-command templates, including hidden commands so their
+    /// visibility cannot accidentally expose a same-named skill as /name.
+    pub fn slash_commands(&self) -> Vec<Arc<Skill>> {
+        self.commands.values().cloned().collect()
     }
 
     /// Insert a skill programmatically (same-name replaces). Mirrors core
@@ -326,6 +350,73 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_command_never_replaces_a_same_named_directory_skill() {
+        for command_first in [false, true] {
+            for hidden in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let skills = root.path().join("skills");
+                let commands = root.path().join("commands");
+                std::fs::create_dir_all(skills.join("changelog")).unwrap();
+                std::fs::create_dir_all(&commands).unwrap();
+                std::fs::write(
+                    skills.join("changelog/SKILL.md"),
+                    "---\ndescription: skill description\n---\nSKILL BODY",
+                )
+                .unwrap();
+                // Identity is the frontmatter name, not the file's basename.
+                std::fs::write(commands.join("other.md"), format!(
+                    "---\nname: changelog\ndescription: command description\nuser-invocable: {}\n---\nCOMMAND BODY", !hidden)).unwrap();
+                let mut registry = SkillRegistry::new();
+                let paths: [&Path; 2] = if command_first {
+                    [&commands, &skills]
+                } else {
+                    [&skills, &commands]
+                };
+                for path in paths {
+                    registry.load_dir(path, Some("plugin"));
+                }
+                let skill = registry.get("changelog").unwrap();
+                assert_eq!(skill.template, "SKILL BODY");
+                assert_eq!(skill.description, "skill description");
+                assert!(skill.user_invocable);
+                assert_eq!(registry.len(), 1);
+                assert_eq!(registry.user_invocable().count(), 1);
+                let command = registry.slash_commands().pop().unwrap();
+                assert_eq!(command.template, "COMMAND BODY");
+                assert_eq!(command.user_invocable, !hidden);
+                let catalog = registry.render_catalog().unwrap();
+                assert!(catalog.contains("skill description"));
+                assert!(!catalog.contains("command description"));
+
+                // Both maps are separate: removing the skill leaves the
+                // command-only behavior in `slash_commands`, not in `get`.
+                std::fs::remove_file(skills.join("changelog/SKILL.md")).unwrap();
+                let mut reloaded = SkillRegistry::new();
+                for path in paths {
+                    reloaded.load_dir(path, Some("plugin"));
+                }
+                assert!(reloaded.get("changelog").is_none());
+                assert_eq!(reloaded.slash_commands()[0].template, "COMMAND BODY");
+                std::fs::remove_file(commands.join("other.md")).unwrap();
+                let mut empty = SkillRegistry::new();
+                for path in paths {
+                    empty.load_dir(path, Some("plugin"));
+                }
+                assert!(empty.is_empty());
+                assert!(empty.slash_commands().is_empty());
+                // Restore for the next iteration.
+                std::fs::write(
+                    skills.join("changelog/SKILL.md"),
+                    "---\ndescription: skill description\n---\nSKILL BODY",
+                )
+                .unwrap();
+                std::fs::write(commands.join("other.md"), format!(
+                    "---\nname: changelog\ndescription: command description\nuser-invocable: {}\n---\nCOMMAND BODY", !hidden)).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn loads_flat_and_dir_skills_with_precedence() {
         let d = tempfile::tempdir().unwrap();
         // flat command
@@ -339,8 +430,9 @@ mod tests {
         .unwrap();
 
         let reg = SkillRegistry::load(&[d.path().to_path_buf()]);
-        assert_eq!(reg.len(), 2);
-        assert!(reg.get("greet").is_some());
+        assert_eq!(reg.len(), 1);
+        assert!(reg.get("greet").is_none());
+        assert_eq!(reg.slash_commands()[0].name, "greet");
         let review = reg.get("review").unwrap();
         assert_eq!(review.description, "review code");
     }
@@ -443,7 +535,7 @@ mod tests {
         std::fs::write(b.path().join("x.md"), "from B\n").unwrap();
         let reg = SkillRegistry::load(&[a.path().to_path_buf(), b.path().to_path_buf()]);
         assert!(
-            reg.get("x").unwrap().template.contains("from B"),
+            reg.slash_commands()[0].template.contains("from B"),
             "later dir wins"
         );
     }

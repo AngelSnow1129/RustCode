@@ -4,6 +4,7 @@ import { SettingsProvider } from './settings';
 // Bundled serif for the landing greeting (close to a warm-ivory display serif).
 import '@fontsource/source-serif-4/400.css';
 import '@fontsource/source-serif-4/500.css';
+import 'katex/dist/katex.min.css';
 import './styles/theme.css';
 import './styles/app.css';
 import './index.css';

@@ -828,10 +828,10 @@ fn should_try_sync_upgrade() -> bool {
         return false;
     }
 
-    // Load config once to honor both `auto_update = false` and `offline_mode`.
+    // Load config once to honor both `auto_update` and `offline_mode`.
     // Runs pre-seed, so offline is resolved directly rather than via the process
     // verdict. Env wins over config; only forced On skips. Failure to load = assume
-    // defaults (auto_update true, offline Off) -- fresh installs benefit.
+    // defaults (auto_update false = manual upgrades only, offline Off).
     let path = rustcode_config::config::Config::default_path();
     let offline_mode = if path.exists() {
         if let Ok(cfg) = rustcode_config::config::Config::load(&path) {
@@ -3042,9 +3042,39 @@ async fn run() -> Result<i32> {
                 let msg =
                     rustcode_daemon::ensure_server_and_open(&host, port, false, no_auth).await;
                 eprintln!("{msg}");
-                // server 是后台 task；保持进程存活直到用户 Ctrl+C
-                let _ = tokio::signal::ctrl_c().await;
-                return Ok(0);
+                // Nothing is listening: say so and exit non-zero. Waiting on
+                // Ctrl+C anyway is what left a launcher script piling up idle
+                // `rustcode webui` processes, none of them serving, with no
+                // exit code to tell it the start had failed.
+                let code = if rustcode_daemon::webui_port().is_none() {
+                    tracing::error!(target: "rustcode::webui", "rustcode webui exiting: the server did not start");
+                    1
+                } else {
+                    // Serve until Ctrl+C or until the server stops on its own.
+                    let ctrl_c = async {
+                        if let Err(error) = tokio::signal::ctrl_c().await {
+                            tracing::warn!(target: "rustcode::webui", %error, "cannot listen for Ctrl+C; serving until the server stops");
+                            std::future::pending::<()>().await;
+                        }
+                    };
+                    let stopped = async {
+                        while rustcode_daemon::webui_port().is_some() {
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        }
+                    };
+                    tokio::select! {
+                        _ = ctrl_c => {
+                            tracing::info!(target: "rustcode::webui", "rustcode webui exiting: Ctrl+C");
+                            0
+                        }
+                        _ = stopped => {
+                            tracing::error!(target: "rustcode::webui", "rustcode webui exiting: the server stopped");
+                            eprintln!("{}", rustcode_config::i18n::t(rustcode_config::i18n::Msg::WebuiServerStopped));
+                            1
+                        }
+                    }
+                };
+                return Ok(code);
             }
             Commands::Setup { force } => {
                 HEADLESS_MODE.store(true, Ordering::Relaxed);
@@ -3674,7 +3704,8 @@ async fn run() -> Result<i32> {
             // release if one is out. Detached so a Ctrl+C in this parent doesn't
             // also kill the download -- that was the whole reason "exit and come
             // back" wasn't picking up v_next on short sessions. Only armed when
-            // the user hasn't opted out via `auto_update = false` AND we're not
+            // the user opted in via `auto_update = true` (default is false = manual
+            // upgrades only) AND we're not
             // running as `rustcode.bak` (backup should stay pinned; see the
             // `is_running_as_backup` guard up top).
             // In distro-pm (HarmonyBrew) builds the package manager owns
@@ -5706,6 +5737,13 @@ fn parse_already_latest_versions(s: &str) -> Option<(&str, &str)> {
 async fn run_upgrade_cli(force: bool) -> Result<()> {
     use rustcode_config::i18n::{t, Msg};
     use rustcode_updater::{self as self_update, UpgradeEvent, ALREADY_LATEST};
+
+    // 与 TUI `/upgrade` 一致：无更新端点时给出明确指引，而不是把空 URL
+    // 交给 HTTP 客户端抛 "relative URL without a base"。
+    if !self_update::update_endpoint_configured() {
+        print!("{}", t(Msg::UpgradeNoEndpoint));
+        return Ok(());
+    }
 
     let current = format!("v{}", env!("CARGO_PKG_VERSION"));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<UpgradeEvent>();

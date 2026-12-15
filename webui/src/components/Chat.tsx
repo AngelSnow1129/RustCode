@@ -86,6 +86,7 @@ import {
   reduceLiveLifecycle,
   resolveUserInputRequest,
   restoreLiveSnapshot,
+  sessionHeldElsewhere,
   syncAttachDisposition,
   type ChatRecoveryEvent,
   type ChatRecoveryState,
@@ -981,7 +982,16 @@ export function Chat({ sessionId, onSessionId, cwd, onPermission, pendingPermiss
       if (sync && sessionId) {
         postLiveSwitchSession(sessionId)
           .then((result) => {
-            if (result.ok || sessionGenerationRef.current !== switchGeneration) return;
+            if (result.ok) {
+              // The session was held by another rustcode, so the runtime opened
+              // a copy: follow the copy, not the one we asked for.
+              if (result.forkedFrom && result.sessionId) {
+                pushCommandNotice(t('sync.sessionForked'));
+                onSessionId(result.sessionId);
+              }
+              return;
+            }
+            if (sessionGenerationRef.current !== switchGeneration) return;
             if (result.activeTurn && prevId) {
               onSessionId(prevId);
               pushCommandNotice(t('cmd.session.busy'));
@@ -995,7 +1005,7 @@ export function Chat({ sessionId, onSessionId, cwd, onPermission, pendingPermiss
             setSync(false);
             setBusy(false);
             setQueued([]);
-            setHistoryHint(t('sync.switchFailed', { error: String(error) }));
+            reportFailure(t('sync.switchFailed', { error: String(error) }));
           });
       }
     }
@@ -1833,11 +1843,15 @@ export function Chat({ sessionId, onSessionId, cwd, onPermission, pendingPermiss
               if (!result.ok) {
                 throw new Error(result.error ?? t('sync.switchRejectedFallback'));
               }
+              if (result.forkedFrom && result.sessionId) {
+                pushCommandNotice(t('sync.sessionForked'));
+                onSessionId(result.sessionId);
+              }
               startLiveStream();
             })
             .catch((error) => {
               setSync(false);
-              setHistoryHint(t('sync.switchFailed', { error: String(error) }));
+              reportFailure(t('sync.switchFailed', { error: String(error) }));
             });
         } else {
           startLiveStream();
@@ -1886,6 +1900,14 @@ export function Chat({ sessionId, onSessionId, cwd, onPermission, pendingPermiss
   // 命令输出以独立 system 消息追加进转录，与 assistant 消息分离。
   // 若流式 assistant 回复正在进行（busy），把 notice 插到它之前，
   // 确保 appendToLastAssistant 始终以真正的 assistant 气泡为最后一条。
+  // A failure the person has to see. The history hint alone is drawn only over
+  // an empty conversation, and a synced page always carries the terminal's —
+  // so a refused send used to flash its bubble and vanish without a word.
+  function reportFailure(text: string) {
+    setHistoryHint(text);
+    pushCommandNotice(text);
+  }
+
   function pushCommandNotice(text: string) {
     setMessages((prev) => {
       const last = prev[prev.length - 1];
@@ -1974,7 +1996,7 @@ export function Chat({ sessionId, onSessionId, cwd, onPermission, pendingPermiss
       providerRef.current = previous;
       setProvider(previous);
       providerPinnedRef.current = false;
-      setHistoryHint(t('chat.connError', { msg: String(error) }));
+      reportFailure(t('chat.connError', { msg: String(error) }));
     });
   }
 
@@ -2400,7 +2422,14 @@ export function Chat({ sessionId, onSessionId, cwd, onPermission, pendingPermiss
       case 'error':
         stampLastAssistantCompletion();
         resetTodoBatch(false);
-        appendToLastAssistant('\n\n' + t('chat.error', { msg: event.message }));
+        // A session another rustcode holds says so in words, with what to do —
+        // not the session store's own line about leases.
+        appendToLastAssistant(
+          '\n\n' +
+            (sessionHeldElsewhere(event.message)
+              ? t('chat.sessionInUse')
+              : t('chat.error', { msg: event.message })),
+        );
         transitionChatRecovery({ type: 'authoritative_terminal' });
         setBusy(false);
         setQueued([]); // 出错：丢弃排队消息
@@ -2615,7 +2644,7 @@ export function Chat({ sessionId, onSessionId, cwd, onPermission, pendingPermiss
           turnStartedAtRef.current = null;
         }
         setQueued([]);
-        setHistoryHint(t('chat.connError', { msg: String(error) }));
+        reportFailure(t('chat.connError', { msg: String(error) }));
         return false;
       }
       // 消息发出后延迟刷新侧栏列表，给后端落盘时间；
@@ -2849,7 +2878,9 @@ export function Chat({ sessionId, onSessionId, cwd, onPermission, pendingPermiss
       const mergedItems = buildSlashMenuItems(advertisedCommands, slashSkills ?? [], slashQuery, t as (k: string) => string, slashSkillsOnly);
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSlashIndex((i) => Math.min(i + 1, mergedItems.length - 1));
+        // Never below 0: on an empty list `length - 1` is -1, and the skills
+        // arriving afterwards would leave Enter reading `mergedItems[-1]`.
+        setSlashIndex((i) => Math.max(0, Math.min(i + 1, mergedItems.length - 1)));
         return;
       }
       if (e.key === 'ArrowUp') {
@@ -2859,7 +2890,10 @@ export function Chat({ sessionId, onSessionId, cwd, onPermission, pendingPermiss
       }
       if (e.key === 'Enter' && mergedItems.length > 0) {
         e.preventDefault();
-        insertSkill(mergedItems[slashIndex].name);
+        // The list can change under the index (the skills land after the menu
+        // opened), so the lit row is clamped into it rather than trusted.
+        const at = Math.min(Math.max(slashIndex, 0), mergedItems.length - 1);
+        insertSkill(mergedItems[at].name);
         return;
       }
       if (e.key === 'Escape') {

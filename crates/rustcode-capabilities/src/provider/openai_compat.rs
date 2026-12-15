@@ -1063,6 +1063,38 @@ async fn open_stream(
     open_timeout: Duration,
     extra_headers: &Option<std::collections::HashMap<String, String>>,
 ) -> Result<reqwest::Response, ProviderError> {
+    // Bound all OPEN attempts and backoffs together; an exhausted budget is
+    // terminal so a runtime row never retries it again.
+    retry::bounded_open(
+        open_timeout,
+        open_stream_attempts(
+            client,
+            url,
+            body_bytes,
+            signer,
+            api_key,
+            session_id,
+            policy,
+            rate_limit_retry_owner,
+            open_timeout,
+            extra_headers,
+        ),
+    )
+    .await
+}
+
+async fn open_stream_attempts(
+    client: &SwappableClient,
+    url: &str,
+    body_bytes: &[u8],
+    signer: &Option<std::sync::Arc<dyn RequestSigner>>,
+    api_key: &str,
+    session_id: &str,
+    policy: &RetryPolicy,
+    rate_limit_retry_owner: rustcode_kernel::provider::RateLimitRetryOwner,
+    open_timeout: Duration,
+    extra_headers: &Option<std::collections::HashMap<String, String>>,
+) -> Result<reqwest::Response, ProviderError> {
     let mut attempt = 1u32;
     let mut tls12_probe = false;
     let mut auth_recovery_attempted = false;

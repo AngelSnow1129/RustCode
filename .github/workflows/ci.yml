@@ -22,7 +22,7 @@ jobs:
     # meaningless and must be skipped rather than run red.
     if: github.repository == 'SecLab/RustCode' && github.ref == 'refs/heads/main' && github.event_name == 'push'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Verify main has no commits outside upstream/main
@@ -56,7 +56,7 @@ jobs:
     # release artifact, so this job would always fail -- skip it there.
     if: github.repository == 'SecLab/RustCode' && github.ref == 'refs/heads/dev' && github.event_name == 'push'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       # Guard rail: if someone later widens the `if` above, fail loudly instead of
@@ -85,7 +85,7 @@ jobs:
     # no binaries at all.
     if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Self-test the release scripts
@@ -106,7 +106,7 @@ jobs:
     name: cargo fmt --check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -116,7 +116,7 @@ jobs:
     name: cargo clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: '1.93.0'
@@ -133,7 +133,7 @@ jobs:
     # after port isolation is proven stable on the Linux runner.
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Peak memory during a workspace test build is dominated by LINKING the
@@ -186,7 +186,7 @@ jobs:
     name: G6 - no telemetry SDK
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check for telemetry SDKs in Rust source
         run: |
           # Match telemetry SDK names precisely, avoiding false positives from
@@ -220,7 +220,7 @@ jobs:
     name: G4 - headless smoke
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build CLI binary
@@ -234,7 +234,7 @@ jobs:
     name: G5 - ACP smoke
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build CLI binary
@@ -249,7 +249,7 @@ jobs:
     name: G7/G8 - no stale atomcode naming
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check crates/scripts for atomcode references
         run: |
           if grep -rni "atomcode" crates/ scripts/ --include="*.rs" --include="*.sh" --include="*.toml" --include="*.py"; then
@@ -275,7 +275,7 @@ jobs:
     name: shell scripts - dash / nounset portability
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Syntax check (sh / dash / bash)
         run: |
           set -eu

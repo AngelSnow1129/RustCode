@@ -32,6 +32,10 @@ use std::sync::OnceLock;
 /// Address overrides. Each takes a complete URL.
 pub const UPDATE_MANIFEST_URL_ENV: &str = "RUSTCODE_UPDATE_MANIFEST_URL";
 pub const UPDATE_DOWNLOAD_BASE_ENV: &str = "RUSTCODE_UPDATE_DOWNLOAD_BASE";
+/// 一键安装脚本 `scripts/install.sh` 使用的发布下载基址。未设置专用
+/// `RUSTCODE_UPDATE_DOWNLOAD_BASE` 时，自升级复用同变量的取值，这样手动
+/// `rustcode upgrade` 与 `curl | sh` 安装共用一处配置。
+pub const RELEASE_BASE_ENV: &str = "RUSTCODE_RELEASE_BASE";
 pub const DESKTOP_DOWNLOAD_URL_ENV: &str = "RUSTCODE_DESKTOP_DOWNLOAD_URL";
 pub const RELAY_URL_ENV: &str = "RUSTCODE_TUNNEL_RELAY";
 
@@ -212,9 +216,27 @@ pub fn update_manifest_url() -> &'static str {
 }
 
 /// Base for release binary downloads; the updater appends `/<version>/<asset>`.
+/// Falls back to `RUSTCODE_RELEASE_BASE` (the install.sh variable) when the
+/// dedicated override is unset, so manual `rustcode upgrade` and
+/// `curl | sh` installation share one configuration point.
 pub fn update_download_base() -> &'static str {
     static URL: OnceLock<String> = OnceLock::new();
-    URL.get_or_init(|| resolve(UPDATE_DOWNLOAD_BASE_ENV, HOSTED_UPDATE_DOWNLOAD_BASE))
+    URL.get_or_init(resolve_download_base)
+}
+
+fn resolve_download_base() -> String {
+    pick_download_base(
+        env_url(UPDATE_DOWNLOAD_BASE_ENV),
+        env_url(RELEASE_BASE_ENV),
+        HOSTED_UPDATE_DOWNLOAD_BASE,
+    )
+}
+
+/// 纯优先级链：专用变量 > install.sh 的 `RUSTCODE_RELEASE_BASE` > 内置默认。
+fn pick_download_base(dedicated: Option<String>, install_script: Option<String>, hosted: &str) -> String {
+    dedicated
+        .or(install_script)
+        .unwrap_or_else(|| hosted.to_string())
 }
 
 /// Ordered list of download bases to try, most-preferred first. Always begins with
@@ -366,6 +388,24 @@ mod tests {
 
     /// A build that replaces the `HOSTED_*` values still runs this and still
     /// passes: both sides of each assertion move together.
+    #[test]
+    fn download_base_reuses_install_script_variable() {
+        // 未配置 -> 内置默认；只配 install.sh 变量 -> 复用它；两者都配 -> 专用优先。
+        assert_eq!(pick_download_base(None, None, "hosted"), "hosted");
+        assert_eq!(
+            pick_download_base(None, Some("https://install.example/dl".into()), "hosted"),
+            "https://install.example/dl"
+        );
+        assert_eq!(
+            pick_download_base(
+                Some("https://dedicated.example/dl".into()),
+                Some("https://install.example/dl".into()),
+                "hosted"
+            ),
+            "https://dedicated.example/dl"
+        );
+    }
+
     #[test]
     fn nothing_configured_keeps_the_hosted_addresses() {
         // The central promise of this module: it is additive. With no variable
