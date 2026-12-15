@@ -6100,7 +6100,6 @@ mod synthetic_send_tests {
     }
 }
 
-
 #[cfg(test)]
 mod one_shot_task_tests {
     use super::*;

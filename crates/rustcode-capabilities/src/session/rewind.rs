@@ -46,8 +46,9 @@ fn nul_paths(output: &[u8]) -> Result<BTreeSet<String>, WorkspaceCheckpointError
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
         .map(|path| {
-            let path = std::str::from_utf8(path)
-                .map_err(|_| WorkspaceCheckpointError::InvalidPath("non-UTF-8 index path".into()))?;
+            let path = std::str::from_utf8(path).map_err(|_| {
+                WorkspaceCheckpointError::InvalidPath("non-UTF-8 index path".into())
+            })?;
             validate_relative_path(path)?;
             Ok(path.to_string())
         })

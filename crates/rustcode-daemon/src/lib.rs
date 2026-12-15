@@ -6602,9 +6602,13 @@ pub fn list_file_meta(dir: &std::path::Path) -> anyhow::Result<Vec<FsFileMeta>> 
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
-        let is_binary = rustcode_capabilities::fs_boundary::file_is_binary(&entry.path())
-            .unwrap_or(false);
-        out.push(FsFileMeta { name, size: metadata.len(), is_binary });
+        let is_binary =
+            rustcode_capabilities::fs_boundary::file_is_binary(&entry.path()).unwrap_or(false);
+        out.push(FsFileMeta {
+            name,
+            size: metadata.len(),
+            is_binary,
+        });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
@@ -10097,8 +10101,22 @@ mod tests {
 
         let meta = list_file_meta(&tmp).unwrap();
         assert_eq!(meta.len(), 2, "隐藏项与目录须被跳过");
-        assert_eq!(meta[0], FsFileMeta { name: "a.txt".into(), size: 5, is_binary: false });
-        assert_eq!(meta[1], FsFileMeta { name: "b.bin".into(), size: 3, is_binary: true });
+        assert_eq!(
+            meta[0],
+            FsFileMeta {
+                name: "a.txt".into(),
+                size: 5,
+                is_binary: false
+            }
+        );
+        assert_eq!(
+            meta[1],
+            FsFileMeta {
+                name: "b.bin".into(),
+                size: 3,
+                is_binary: true
+            }
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -10173,9 +10191,8 @@ mod tests {
         if cfg!(windows) {
             assert!(bind_failure_hint(&wsaeacces).contains("excludedportrange"));
         }
-        let unavailable = anyhow::Error::from(std::io::Error::from(
-            std::io::ErrorKind::AddrNotAvailable,
-        ));
+        let unavailable =
+            anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::AddrNotAvailable));
         assert_eq!(bind_failure_hint(&unavailable), "");
         assert_eq!(bind_failure_hint(&anyhow::anyhow!("no free port")), "");
     }

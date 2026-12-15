@@ -2031,16 +2031,8 @@ mod tests {
         // to .bak, so this test exercises only slot selection.
         std::fs::write(backup_path(&exe), b"BAK").unwrap();
         std::fs::write(&plain, b"held").unwrap();
-        std::fs::write(
-            tmp.path().join(".rustcode.rolling-1"),
-            b"held",
-        )
-        .unwrap();
-        std::fs::write(
-            tmp.path().join(".rustcode.rolling-3"),
-            b"gone",
-        )
-        .unwrap();
+        std::fs::write(tmp.path().join(".rustcode.rolling-1"), b"held").unwrap();
+        std::fs::write(tmp.path().join(".rustcode.rolling-3"), b"gone").unwrap();
 
         // Everything is held except `-3`, which clears.
         let slot = free_rolling_slot_with(&exe, |p| {
@@ -2060,7 +2052,10 @@ mod tests {
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         let error = step_one_error(denied, "renaming a -> b (swap step 1)".into());
         let said = format!("{error:#}");
-        assert!(said.starts_with("renaming a -> b (swap step 1): "), "{said}");
+        assert!(
+            said.starts_with("renaming a -> b (swap step 1): "),
+            "{said}"
+        );
         assert!(
             said.contains("security software") && said.contains("another rustcode"),
             "{said}"

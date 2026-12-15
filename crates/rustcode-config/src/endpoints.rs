@@ -233,7 +233,11 @@ fn resolve_download_base() -> String {
 }
 
 /// 纯优先级链：专用变量 > install.sh 的 `RUSTCODE_RELEASE_BASE` > 内置默认。
-fn pick_download_base(dedicated: Option<String>, install_script: Option<String>, hosted: &str) -> String {
+fn pick_download_base(
+    dedicated: Option<String>,
+    install_script: Option<String>,
+    hosted: &str,
+) -> String {
     dedicated
         .or(install_script)
         .unwrap_or_else(|| hosted.to_string())

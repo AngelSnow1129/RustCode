@@ -1138,7 +1138,6 @@ mod tests {
     }
 }
 
-
 /// Bound all OPEN attempts and backoffs together; an exhausted budget must not
 /// be retried again by a runtime row. Streaming bodies are outside this scope.
 pub(crate) async fn bounded_open<T>(
