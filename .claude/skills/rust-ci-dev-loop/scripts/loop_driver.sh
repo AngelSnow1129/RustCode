@@ -58,6 +58,8 @@ case "${1:-}" in
       exit 1
     fi
     out_dir="$LOG_DIR/artifacts/$artifact"
+    # Re-runs must not fail on a leftover binary from a previous artifact.
+    rm -rf "$out_dir"
     mkdir -p "$out_dir"
     echo "[fetch_run] downloading artifact '$artifact' from run $run_id"
     gh run download "$run_id" --repo "$REPO" -n "$artifact" -D "$out_dir"
