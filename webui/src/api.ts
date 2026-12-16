@@ -800,6 +800,70 @@ export async function getSkills(): Promise<SkillInfo[]> {
   return resp.json();
 }
 
+// --- Schedule tasks (read-only projection of the daemon task registry) ---
+
+/** Schedule rule, tagged by `kind` (daily | weekly | hourly | interval | cron).
+ *  Variant fields stay optional so an unknown future kind still type-checks. */
+export interface ScheduleRule {
+  kind: string;
+  time?: string;
+  weekday?: number;
+  every_minutes?: number;
+  expr?: string;
+}
+
+/** One persisted task. Mirrors `rustcode_config::schedule::ScheduleTask`;
+ *  `Option<T>` fields are nullable on the wire and optional for older daemons. */
+export interface ScheduleTask {
+  id: string;
+  title: string;
+  prompt: string;
+  cwd: string;
+  schedule: ScheduleRule;
+  permission_mode: string;
+  notify: string;
+  enabled: boolean;
+  created_at: number;
+  last_run_at?: number | null;
+  last_status?: string | null;
+  last_run_id?: string | null;
+  depends_on: string[];
+  triggers: string[];
+}
+
+/** One run of a task. Mirrors `rustcode_config::schedule::RunRecord`;
+ *  status/trigger stay strings so a new enum variant is not a client break. */
+export interface RunRecord {
+  run_id: string;
+  task_id: string;
+  status: string;
+  trigger: string;
+  started_at: number;
+  finished_at?: number | null;
+  exit_code?: number | null;
+  session_id?: string | null;
+  summary?: string | null;
+}
+
+/** GET /schedule/tasks — every registered task (bare array; [] when empty). */
+export async function listScheduleTasks(): Promise<ScheduleTask[]> {
+  const resp = await fetch('/schedule/tasks', { headers: authHeaders() });
+  if (!resp.ok) throw new Error(`list schedule tasks failed: ${resp.status}`);
+  return resp.json();
+}
+
+/** GET /schedule/tasks/:id/runs?limit=N — most recent runs (bare array).
+ *  Omitting `limit` lets the daemon apply its default page (20); it clamps to
+ *  100 and rejects 0 with 400. 404 means unknown task, not "no runs yet". */
+export async function listScheduleTaskRuns(id: string, limit?: number): Promise<RunRecord[]> {
+  const qs = limit === undefined ? '' : `?limit=${encodeURIComponent(String(limit))}`;
+  const resp = await fetch(`/schedule/tasks/${encodeURIComponent(id)}/runs${qs}`, {
+    headers: authHeaders(),
+  });
+  if (!resp.ok) throw new Error(`list schedule task runs failed: ${resp.status}`);
+  return resp.json();
+}
+
 // --- Remote access (LAN / virtual-LAN tunnel) status ---
 
 /** Detected virtual-LAN / tunnel client (field name kept for wire compatibility). */

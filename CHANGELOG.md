@@ -6,6 +6,27 @@
 
 ## [Unreleased]
 
+### CI 死配置清理 + WebUI 调度 API 接入（2026-12-16，并行交付）
+
+> 两项由 2 个 code-implementer 子代理并行实现、主会话统一验证与 G4（均 approve）。交接件见 `.codebuddy/artifacts/2026-12-16-ci-cleanup-and-webui-schedule/`。
+
+#### 1. 行为变化
+
+| 项 | 变更 | 效果 |
+|---|---|---|
+| `.github/workflows/ci.yml` | 删除全仓未定义的 `$KNOWN_RED_TESTS` 假白名单，失败用例一律显式 `::error::` + exit 1（多行压单行注解）；job report-only 语义保持 | CI 失败不再被死白名单静默归类，回归信号诚实 |
+| `webui/src/api.ts` | 新增 `listScheduleTasks()` / `listScheduleTaskRuns(id, limit?)` + 类型，复用现有鉴权封装 | WebUI 前端首次能读取调度任务与运行台账（后端路由于 2026-12-16 已交付） |
+| `docs/plans/2026-09-23-im-integration-design.md` | 追加修订记录：飞书适配器已交付、live-smoke blocked | 冻结正文不改，文档与实现对齐 |
+
+#### 2. 风险 / 未验证
+
+- WebUI 只读面板未接线（入口需改 Sidebar + 新建弹窗，超出本批 files_owned），API 层最小闭环已交付；面板另立任务。
+- `npm test` 唯一失败为 HEAD 既有 `api.test.ts:155`（live session switch，与本次改动无关）。
+
+#### 3. 验证
+
+- YAML safe_load / shell bash -n / git diff --check 全过；`npm run typecheck` 通过；`npm test` 290/291（新增 5 用例全过）。
+- G4 双 approve（0 blocker/critical/major，minor 已修/记录接受）。
 ### 飞书（Feishu）长连接适配器（2026-12-16，IM 三平台齐备）
 
 > 上游飞书是 IM 三平台中唯一缺口：配置层早已接通，但工厂落占位报错。协议从官方 Go SDK v3.12.0 源码逐项取证（`2026-12-16-feishu-protocol-verification/`），纠正两项旧假设（无自定义握手首帧；`method` 实为帧类型 0/1），protobuf 手写编解码 → 零新增依赖。完整交接件见 `.codebuddy/artifacts/2026-12-16-feishu-adapter/`，验证见 `05-test-report.md`（G5 verdict=proceed），G4 经 1 轮返工后 approve。

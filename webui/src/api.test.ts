@@ -499,3 +499,125 @@ test('getActiveChatSessions reads the authoritative detached chat registry', asy
     globalThis.fetch = originalFetch;
   }
 });
+
+test('listScheduleTasks reads the bare task array and authenticates', async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const originalFetch = globalThis.fetch;
+  const task = {
+    id: 'nightly',
+    title: 'Nightly build',
+    prompt: 'run the build',
+    cwd: '/work/app',
+    schedule: { kind: 'daily', time: '02:00' },
+    permission_mode: 'plan',
+    notify: 'important',
+    enabled: true,
+    created_at: 1700000000,
+    last_run_at: null,
+    last_status: null,
+    last_run_id: null,
+    depends_on: [],
+    triggers: ['deploy'],
+  };
+  globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify([task]), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const { listScheduleTasks } = await import('./api.ts');
+    assert.deepEqual(await listScheduleTasks(), [task]);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, '/schedule/tasks');
+    assert.deepEqual(calls[0].init?.headers, {
+      'X-RustCode-Client': 'webui',
+      Authorization: 'Bearer test-token',
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('listScheduleTasks returns an empty array for an empty registry', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response('[]', { status: 200 })) as typeof fetch;
+
+  try {
+    const { listScheduleTasks } = await import('./api.ts');
+    assert.deepEqual(await listScheduleTasks(), []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('listScheduleTaskRuns encodes the task id and forwards the limit', async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const originalFetch = globalThis.fetch;
+  const run = {
+    run_id: '1700000000-000000001',
+    task_id: 'daily report',
+    status: 'success',
+    trigger: 'schedule',
+    started_at: 1700000000,
+    finished_at: 1700000030,
+    exit_code: 0,
+    session_id: null,
+    summary: 'ok',
+  };
+  globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify([run]), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const { listScheduleTaskRuns } = await import('./api.ts');
+    assert.deepEqual(await listScheduleTaskRuns('daily report', 5), [run]);
+    assert.deepEqual(
+      calls.map((c) => c.url),
+      ['/schedule/tasks/daily%20report/runs?limit=5']
+    );
+    assert.deepEqual(calls[0].init?.headers, {
+      'X-RustCode-Client': 'webui',
+      Authorization: 'Bearer test-token',
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('listScheduleTaskRuns omits limit so the daemon uses its default page', async () => {
+  const calls: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: RequestInfo | URL) => {
+    calls.push(String(url));
+    return new Response('[]', { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const { listScheduleTaskRuns } = await import('./api.ts');
+    assert.deepEqual(await listScheduleTaskRuns('nightly'), []);
+    assert.deepEqual(calls, ['/schedule/tasks/nightly/runs']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('schedule API rejects daemon 4xx instead of returning an empty array', async () => {
+  const originalFetch = globalThis.fetch;
+  const { listScheduleTaskRuns } = await import('./api.ts');
+  const cases: Array<[number, string, RegExp, number | undefined]> = [
+    [404, 'task not found', /list schedule task runs failed: 404/, undefined],
+    [400, 'limit must be >= 1', /list schedule task runs failed: 400/, 0],
+  ];
+  try {
+    for (const [status, error, expected, limit] of cases) {
+      globalThis.fetch = (async () => new Response(
+        JSON.stringify({ success: false, error }),
+        { status, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+      await assert.rejects(() => listScheduleTaskRuns('nightly', limit), expected);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

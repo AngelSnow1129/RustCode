@@ -771,3 +771,11 @@ cd webui && npm run typecheck && npm test
 # 构建后须重嵌 dist（cargo clean -p rustcode-daemon）以便 daemon 二进制携带新 bundle
 ```
 
+---
+
+## 修订记录（2026-12-16）
+
+- **飞书长连接适配器已落地（`957189c0e`）**：裸实现 `crates/rustcode-cli/src/im/feishu.rs`，走长连接、无需公网/隧道；已纳入 `crates/rustcode-cli/src/im/mod.rs` 与 `crates/rustcode-cli/src/im_runner.rs`。本记录只追加事实，§3「置信度诚实标注」表与 §5.5 沿革中「飞书仍阻塞/未实现」的旧结论属冻结正文，保持原样不回改。
+- **真实租户联调另立 blocked 任务（`2026-12-16-feishu-live-smoke`）**：真实租户的连通性冒烟验证尚未执行，作为独立 blocked 任务跟进；不臆断其已完成。
+- **`has_verified_long_connection` 仍为 false**：`crates/rustcode-config/src/config/im.rs` 的断言保持飞书为假（`Dingtalk` / `Wecom` 为真）。该标志表示「一手协议证据已核实」，代码落地不等于证据核实，故不因适配器交付而翻转。
+

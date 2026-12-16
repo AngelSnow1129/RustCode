@@ -143,7 +143,7 @@ jobs:
       # keeping full debug symbols for every library crate -- a panic backtrace
       # in rustcode-config still resolves to a line. CARGO_PROFILE_* env vars
       # keep this out of Cargo.toml, so no source change is needed to toggle it.
-      - name: run workspace tests (allowlist-guarded, debug symbols off for the big bins)
+      - name: run workspace tests (debug symbols off for the big bins)
         env:
           CARGO_PROFILE_DEV_PACKAGE_rustcode_DEBUG: 0
           CARGO_PROFILE_DEV_PACKAGE_rustcode_daemon_DEBUG: 0
@@ -156,7 +156,7 @@ jobs:
           set -e
           cat /tmp/cargo-test.log
           if [ "$cargo_status" -eq 0 ]; then
-            echo "[OK] all workspace tests passed; allowlist not needed"
+            echo "[OK] all workspace tests passed"
             exit 0
           fi
           # Collect failing test names from the `failures:` summary blocks.
@@ -165,20 +165,18 @@ jobs:
             echo "::error::cargo test exited $cargo_status but no failing test name could be parsed; treating as a real regression"
             exit 1
           fi
+          # No allowlist: the former red-test allowlist was never defined in CI,
+          # so the old case loop silently treated every failure as unexpected
+          # anyway. Its only historical entry (trust_key) has been green since
+          # 2026-09-25. Keep the explicit ::error:: + exit 1 regression signal;
+          # the job-level continue-on-error above still keeps this job report-only.
           echo "--- failing tests ---"
           echo "$failed"
-          unexpected=""
-          for name in $failed; do
-            case " $KNOWN_RED_TESTS " in
-              *" $name "*) echo "[known-red] $name" ;;
-              *) unexpected="$unexpected $name" ;;
-            esac
-          done
-          if [ -n "$unexpected" ]; then
-            echo "::error::unexpected test failure(s):$unexpected -- this is a regression"
-            exit 1
-          fi
-          echo "[OK] only known-red test(s) failed; job passes"
+          # GitHub workflow commands are line-parsed: fold the sort -u result
+          # onto one line so a single ::error:: annotation carries every name.
+          names=$(printf '%s' "$failed" | tr '\n' ' ')
+          echo "::error::unexpected test failure(s): $names -- this is a regression"
+          exit 1
 
   # G6: Zero telemetry SDK check -- ensures no Sentry/PostHog/Segment/GA/etc.
   # tracking SDKs are introduced into the codebase (see AGENTS.md OBJECTIVE-2).
