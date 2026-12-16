@@ -291,6 +291,9 @@ pub struct ChangeDirRequest {
 /// Response after changing directory
 #[derive(Debug, Serialize)]
 pub struct ChangeDirResponse {
+    /// Runtime 已打开/已复用的会话；独立（未绑定 runtime）服务或任何失败路径为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub success: bool,
     pub message: String,
     pub current_dir: PathBuf,
@@ -1823,6 +1826,7 @@ async fn change_dir(
             Some(prev) => prev.clone(),
             None => {
                 return Json(ChangeDirResponse {
+                    session_id: None,
                     success: false,
                     message: t(Msg::DaemonApiCdNoPrevious).to_string(),
                     current_dir: project.working_dir.clone(),
@@ -1856,6 +1860,7 @@ async fn change_dir(
         // Check if directory exists
         if !resolved.exists() {
             return Json(ChangeDirResponse {
+                session_id: None,
                 success: false,
                 message: t(Msg::DaemonApiCdNotExist {
                     path: &resolved.display().to_string(),
@@ -1868,6 +1873,7 @@ async fn change_dir(
 
         if !resolved.is_dir() {
             return Json(ChangeDirResponse {
+                session_id: None,
                 success: false,
                 message: t(Msg::DaemonApiCdNotDir {
                     path: &resolved.display().to_string(),
@@ -1892,14 +1898,19 @@ async fn change_dir(
     // When a native live runtime is attached, it is the working-directory
     // owner. Reject the HTTP mutation if the runtime cannot accept the same
     // transition; otherwise the UI state and the executing runtime diverge.
+    let mut opened_session = None;
     if let Ok(previous_binding) = crate::native_live::binding() {
-        if let Err(error) = crate::native_live::change_directory(new_path.clone()).await {
-            return Json(ChangeDirResponse {
-                success: false,
-                message: format!("Runtime rejected directory change: {error:?}"),
-                current_dir: project.working_dir.clone(),
-                project_hash: hash_path(&project.working_dir),
-            });
+        match crate::native_live::change_directory(new_path.clone()).await {
+            Ok(changed) => opened_session = changed.session_id,
+            Err(error) => {
+                return Json(ChangeDirResponse {
+                    session_id: None,
+                    success: false,
+                    message: format!("Runtime rejected directory change: {error:?}"),
+                    current_dir: project.working_dir.clone(),
+                    project_hash: hash_path(&project.working_dir),
+                });
+            }
         }
         if let Some(session_id) = req
             .session_id
@@ -1922,6 +1933,7 @@ async fn change_dir(
                     Err(error) => Some(format!("directory restore failed: {error:?}")),
                 };
                 return Json(ChangeDirResponse {
+                        session_id: None,
                         success: false,
                         message: match rollback_error {
                             Some(rollback) => format!(
@@ -1933,6 +1945,7 @@ async fn change_dir(
                         project_hash: hash_path(&project.working_dir),
                     });
             }
+            opened_session = Some(session_id.to_string());
         }
     }
 
@@ -1956,6 +1969,7 @@ async fn change_dir(
     // MCP registry is loaded per-request based on working_dir, no need to reload here.
 
     Json(ChangeDirResponse {
+        session_id: opened_session,
         success: true,
         message: t(Msg::DaemonApiCdChanged {
             path: &new_path.display().to_string(),
