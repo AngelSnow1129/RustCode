@@ -162,8 +162,8 @@ pub async fn run_im_command(
     project_filter: Option<&str>,
 ) -> anyhow::Result<i32> {
     use rustcode::im::{
-        dingtalk::DingTalkAdapter, resolve_project, serve_channels, wecom::WeComAdapter,
-        ChannelSpec, DEFAULT_MAX_IN_FLIGHT,
+        dingtalk::DingTalkAdapter, feishu::FeishuAdapter, resolve_project, serve_channels,
+        wecom::WeComAdapter, ChannelSpec, DEFAULT_MAX_IN_FLIGHT,
     };
     use std::sync::Arc;
 
@@ -288,12 +288,33 @@ pub async fn run_im_command(
                     allow_senders: channel.allow_senders.clone(),
                 });
             }
-            other => {
-                // Reported, not fatal: see the function note.
-                unsupported.push(format!(
-                    "platform `{}` is not implemented yet (only `dingtalk` Stream mode and `wecom` long connection are)",
-                    other.as_str()
-                ));
+            rustcode_config::config::im::ImPlatform::Feishu => {
+                let app_id = channel
+                    .credential("app_id")
+                    .ok_or_else(|| anyhow::anyhow!("channel is missing `app_id`"))?;
+                let app_secret = channel
+                    .credential("app_secret")
+                    .ok_or_else(|| anyhow::anyhow!("channel is missing `app_secret`"))?;
+
+                let mut adapter = FeishuAdapter::new(app_id, app_secret);
+                if let Ok(gateway) = std::env::var("RUSTCODE_FEISHU_GATEWAY") {
+                    if !gateway.trim().is_empty() {
+                        adapter = adapter.with_gateway(gateway);
+                    }
+                }
+
+                println!(
+                    "[*] IM channel `feishu` serving project {} (long connection, no public endpoint needed)",
+                    project.display()
+                );
+
+                specs.push(ChannelSpec {
+                    adapter: Arc::new(adapter),
+                    runner: Arc::new(CliAgentRunner),
+                    project,
+                    max_in_flight: DEFAULT_MAX_IN_FLIGHT,
+                    allow_senders: channel.allow_senders.clone(),
+                });
             }
         }
     }

@@ -6,6 +6,49 @@
 
 ## [Unreleased]
 
+### 飞书（Feishu）长连接适配器（2026-12-16，IM 三平台齐备）
+
+> 上游飞书是 IM 三平台中唯一缺口：配置层早已接通，但工厂落占位报错。协议从官方 Go SDK v3.12.0 源码逐项取证（`2026-12-16-feishu-protocol-verification/`），纠正两项旧假设（无自定义握手首帧；`method` 实为帧类型 0/1），protobuf 手写编解码 → 零新增依赖。完整交接件见 `.codebuddy/artifacts/2026-12-16-feishu-adapter/`，验证见 `05-test-report.md`（G5 verdict=proceed），G4 经 1 轮返工后 approve。
+
+#### 1. 行为变化
+
+| 项 | 变更 | 可感知效果 |
+|---|---|---|
+| `rustcode im` 工厂 | 新增 Feishu 分支（app_id/app_secret，`RUSTCODE_FEISHU_GATEWAY` 可覆盖） | 飞书机器人以裸长连接接入，无需公网/隧道；此前不可用 |
+| `im/feishu.rs`（新增） | 手写 protobuf Frame 编解码（9 字段/4 required）、bootstrap、WS 拨号（514/403→Auth）、pong 更新心跳、sum/seq 拆包重组、事件 v2.0 解析、每帧 ack、tenant_access_token + reply API | 飞书单聊/群聊文本消息驱动 agent 并回复到原会话；reply 业务码非 0 显式失败（无假成功） |
+
+#### 2. 风险
+
+- 严重损坏的 protobuf 坏帧跳过不 ack（缺关联键无法构造 500 ack），飞书按 message_id 去重防重复驱动。
+- 无真实租户联调（无凭证/mock server）：HTTP/WS 真往返列为未验证范围，建议上线前单聊冒烟。
+- `has_verified_long_connection(Feishu)` 仍为 false，待真实租户验证后更新。
+
+#### 3. 验证 / 回滚
+
+- `cargo test -j1 -p rustcode --lib feishu` 17/17；`im::` 全量 92/92；clippy/fmt 干净；G4 R1 blocker（reply 假成功）返工修复后 R2 approve。
+- 纯增量：删 feishu.rs + 还原 3 处接线即完全回滚，无配置结构/持久化变更。
+
+### WebUI /schedule 只读路由（G13 剩余子项，2026-12-16，用户可见后端 API）
+
+> 补上 G13 的最后一块：WebUI 侧此前无任何调度入口（CLI /schedule 全功能、TUI /schedule 读写均已落地）。daemon protected Router 新增两条只读 GET。完整交接件见 `.codebuddy/artifacts/2026-10-18-webui-schedule-readonly/`，验证证据见其 `05-test-report.md`（G5 verdict=proceed）。代码随并发批量提交 `fa1c61153` 入库。
+
+#### 1. 行为变化
+
+| 项 | 变更 | 可感知效果 |
+|---|---|---|
+| `crates/rustcode-daemon/src/lib.rs` | 新增 `GET /schedule/tasks`（任务列表裸数组）与 `GET /schedule/tasks/:id/runs?limit=N`（运行台账，默认 20、上限 100、任务不存在 404、`limit=0` 400） | WebUI 可读到任务与最近运行记录；挂 protected Router，持 token 才可见；纯只读无副作用 |
+
+#### 2. 风险
+
+- `spawn_blocking(...).unwrap_or_default()` 在 JoinError 时降级为空数组（假成功）；底层 `list()/list_runs()` 不 panic，路径实践不可达——G4 记录为 minor。
+- 非数字 `limit` 由 axum reject 返回纯文本 400（与 json_error 形状不一致）；设计未规定形状。
+- `ScheduleTask.prompt/cwd` 原样暴露给持 token 的 WebUI 客户端（设计批准的只读投影面）。
+
+#### 3. 验证 / 回滚
+
+- `cargo check -j1 -p rustcode-daemon --all-targets` 0 警告；`cargo test -j1 -p rustcode-daemon --lib` 324/324；clippy/fmt 干净；隔离 RUSTCODE_HOME 的 6 项端点冒烟（含 401 鉴权边界）全过。
+- 回滚 = 删两个 handler + 两行路由注册（无存储/协议/前端依赖，前端尚未接入）。
+
 ### port-3：reasoning 字段名回传（2026-10-18，用户可见 provider 行为，新增配置取值）
 
 > 上游 atomcode "reasoning 字段名回传"特性移植：部分 OpenAI 兼容上游用 `reasoning`（而非 `reasoning_content`）承载思维链。新增 `ReasoningPolicy::Preserve`（配置 `[provider] reasoning_history = "preserve"`）——按流式响应中"听到"的字段名回传，两种命名都能 round-trip。完整交接件见 `.codebuddy/artifacts/2026-10-15-port-3-reasoning-field/`，验证证据见其 `05-test-report.md`（G5 verdict=proceed）。

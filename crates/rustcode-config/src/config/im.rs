@@ -42,7 +42,11 @@ pub enum ImPlatform {
     /// DingTalk (钉钉). Inbound uses the Stream long connection: the client
     /// dials out over WebSocket, so **no public endpoint is required**.
     Dingtalk,
-    /// Feishu / Lark (飞书). Long connection or webhook event subscription.
+    /// Feishu / Lark (飞书). Inbound uses the client-initiated **long connection**
+    /// (WebSocket; no public endpoint or tunnel needed, and event v2.0 needs no
+    /// decryption). The raw wire protocol was reverse-engineered from the official
+    /// Go SDK in 2026-12-16; this predicate stays false until a real tenant is
+    /// verified (advisory only, never gates whether a channel may be enabled).
     Feishu,
     /// WeCom (企业微信). Inbound uses the smart-bot **long connection** (client
     /// dials out over WebSocket to `wss://openws.work.weixin.qq.com`), so **no
@@ -89,10 +93,11 @@ impl ImPlatform {
     /// (no public endpoint / tunnel needed) as opposed to a webhook callback.
     ///
     /// DingTalk's Stream mode and WeCom's smart-bot long connection are both
-    /// verified against upstream documentation; Feishu's long connection is
-    /// SDK-encapsulated (no raw protocol published) and still counts as
-    /// unverified here. This predicate is advisory (it drives setup guidance
-    /// only) and never gates whether a channel may be enabled.
+    /// verified against upstream documentation. Feishu's raw protocol has since
+    /// been reconstructed from the official Go SDK (2026-12-16), but an adapter
+    /// verified against a REAL tenant is still pending, so it remains unverified
+    /// here. This predicate is advisory (it drives setup guidance only) and never
+    /// gates whether a channel may be enabled.
     pub fn has_verified_long_connection(self) -> bool {
         matches!(self, Self::Dingtalk | Self::Wecom)
     }
@@ -392,8 +397,8 @@ mod tests {
 
     #[test]
     fn dingtalk_and_wecom_are_marked_as_verified_long_connections() {
-        // Feishu's long connection is SDK-encapsulated (no published raw
-        // protocol yet), so only DingTalk and WeCom may claim it.
+        // Feishu's raw protocol is now known, but real-tenant verification is
+        // still pending, so only DingTalk and WeCom may claim verified status.
         assert!(ImPlatform::Dingtalk.has_verified_long_connection());
         assert!(ImPlatform::Wecom.has_verified_long_connection());
         assert!(!ImPlatform::Feishu.has_verified_long_connection());
