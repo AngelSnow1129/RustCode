@@ -47,6 +47,10 @@ pub mod reminder;
 /// Provider- and UI-neutral contracts shared by Team Agent orchestration and drivers.
 pub mod team;
 
+/// Pure data types and functions for expert-team orchestration. No I/O, no runtime
+/// lifecycle; mounting into the CLI is a separate wiring step.
+pub mod agency;
+
 /// One predicate for "would a DIFFERENT model plausibly survive this failure?",
 /// shared by the subagent driver and the main-agent runtime so the two cannot
 /// drift (FR-6.1 of `docs/model-fallback-requirements.md`). Depends only on the

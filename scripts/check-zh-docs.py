@@ -97,6 +97,12 @@ AC4_DELETED_DOC_FULL_RE = re.compile(r"README\.zh-CN\.md(:\d+)?")  # 仅用于 a
 # 要么搬进同目录附属 .sh（AC-4 只扫 md）。2026-10-18 交接文档即按此约定登记。
 AC4_ALLOWED_ADDED_BY_FILE = {
     "README.md": ("./scripts/build-webui.sh",),
+    # AGENTS.md 本轮「新参与者速查」新增行引入的两处模块落点 span（D2 登记 2 项）；
+    # 该文件相对固定基线的存量差异恒红维持现状，不在此扩洗。
+    "AGENTS.md": (
+        "crates/rustcode-capabilities/src/agency/",
+        "crates/rustcode-coding/src/agency/",
+    ),
     # docs/handoff/2026-10-18-release-pointers-and-test-hygiene.md（2026-10-18 交接文档，D2 登记 32 项）
     "docs/handoff/2026-10-18-release-pointers-and-test-hygiene.md": (
         '--online', '--sha', '.githooks/pre-push', '/upgrade', '38764522684', '38993016685',
@@ -107,6 +113,37 @@ AC4_ALLOWED_ADDED_BY_FILE = {
         'docs/handoff/2026-10-18-release-pointers-verify.sh', 'git push origin dev',
         'git rm -r release/v6.2.3', 'latest.json', 'min(nproc,2)', 'release version pointers',
         'release/index.json', 'release/v5.1.0/', 'scripts/release-check-pointers.sh', 'v6.2.1',
+    ),
+    # docs/plans/2026-12-15-agency-orchestrator-design.md（本轮交付设计文档，D2 登记 63 项）
+    "docs/plans/2026-12-15-agency-orchestrator-design.md": (
+        'AgentSpec', 'BuiltinCapabilityRegistry', 'BuiltinTeamRegistry', 'CapabilityGap',
+        'CapabilityMatch', 'CapabilityModule', 'CapabilityRegistry', 'CapabilityReq',
+        'CoverageReport', 'DefaultHasher', 'DeterministicOrchestrator', 'FORBIDDEN_TOOLS',
+        'FORBIDDEN_TOOL_FRAGMENTS', 'GapKind', 'MatchTier', 'Orchestrator',
+        'P0Read < P1ScopedWrite < P2Shell < P3Network < P4Credential', 'PLANNER_TIER_CAP',
+        'PermissionTier', 'Provenance', 'RUSTCODE_AGENCY',
+        'Reuse → Extend → Specialize → Synthesize → Escalate', 'SYNTHESIS_TIER_CAP',
+        'ShadowRunCriteria', 'Strategy', 'TEAM_TEMPLATES', 'TaskGraph', 'TaskNode',
+        'TeamRegistry', 'TeamSpec', 'V1 · V2 · V3 · V4 · V5 · V6', 'ValidationReport',
+        'agency_enabled', 'choose_strategy', 'crates/rustcode-capabilities/src/agency/',
+        'crates/rustcode-capabilities/src/agency/capability.rs',
+        'crates/rustcode-capabilities/src/agency/gap.rs',
+        'crates/rustcode-capabilities/src/agency/manifest.rs',
+        'crates/rustcode-capabilities/src/agency/mod.rs',
+        'crates/rustcode-capabilities/src/agency/registry.rs',
+        'crates/rustcode-capabilities/src/agency/synthesize.rs',
+        'crates/rustcode-capabilities/src/agency/validation.rs',
+        'crates/rustcode-coding/src/agency/', 'crates/rustcode-coding/src/agency/dispatch.rs',
+        'crates/rustcode-coding/src/agency/feedback.rs',
+        'crates/rustcode-coding/src/agency/gate.rs',
+        'crates/rustcode-coding/src/agency/mod.rs',
+        'crates/rustcode-coding/src/agency/orchestrator.rs',
+        'crates/rustcode-coding/src/agency/planner.rs', 'delegate', 'deny_sensitive_paths',
+        'exact > semantic > composed', 'find · coverage · module',
+        'id · category · permission_tier · capabilities · tools · input_artifacts · output_artifacts · success_criteria',
+        'missing · insufficient · permission-blocked · conflicting',
+        'plan · dispatch · gate · observe', 'prompt_hash', 'pub mod agency', 'request_approval',
+        'resolve · compose · validate', 'synthesize', 'topo_sort', 'worker_scope_gate',
     ),
 }
 AC4_MAX_PER_ENTRY = 1  # 同一 (file, span) 放行次数上限

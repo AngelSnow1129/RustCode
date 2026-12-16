@@ -27,6 +27,7 @@
 | 独立评审 CLI / `rustcodex` | `crates/rustcode-clix/src/`、`crates/rustcode-review/` |
 | 反向隧道中继 | `crates/rustcode-tunnel/`(bin `rustcode-relay`) |
 | IM 渠道接入(钉钉 Stream 等) | `crates/rustcode-cli/src/im/`、`crates/rustcode-cli/src/im_runner.rs`、`crates/rustcode-capabilities/src/im_probe.rs` |
+| 专家团编排 / agency(默认关闭,仅库 API) | `crates/rustcode-capabilities/src/agency/`(纯数据与纯函数:清单/能力注册表/缺口/合成/校验) + `crates/rustcode-coding/src/agency/`(编排与装配:规划/派发/门禁/反馈) |
 
 ## 仓库结构与工具链事实
 

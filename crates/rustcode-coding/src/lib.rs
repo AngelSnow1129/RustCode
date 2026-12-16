@@ -54,6 +54,10 @@ pub mod session_title;
 pub mod team;
 pub mod vision;
 
+/// Pure orchestration layer that turns an intent into delegate envelopes. It
+/// executes no tools and owns no runtime; CLI mounting is a separate step.
+pub mod agency;
+
 mod assemble;
 mod execution_policy;
 mod init_prompt;
