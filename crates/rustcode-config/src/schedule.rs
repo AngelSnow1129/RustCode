@@ -46,6 +46,31 @@ pub struct ScheduleTask {
     /// pure event trigger; see [`tasks_triggered_by`].
     #[serde(default)]
     pub triggers: Vec<String>,
+    /// File-change triggers (U3). Each entry watches a glob under its cwd and
+    /// fires this task after a trailing quiet window. Empty (the default) means
+    /// no file watching, so every pre-existing task file parses and behaves
+    /// exactly as before. See the file-event section below.
+    #[serde(default)]
+    pub file_triggers: Vec<FileTrigger>,
+}
+
+/// A single file-change trigger: watch `glob` under `cwd` (relative paths) and
+/// fire the owning task once the watched file set has been stable for
+/// `debounce_secs` (trailing-edge debounce).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileTrigger {
+    /// Forward-slash glob relative to the effective cwd; supports `*` / `**` / `?`.
+    pub glob: String,
+    /// Watch root. `None` means the owning task's own cwd.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Trailing quiet window in seconds; default 30, clamped to [0, 3600].
+    #[serde(default = "default_file_debounce_secs")]
+    pub debounce_secs: u64,
+}
+
+fn default_file_debounce_secs() -> u64 {
+    30
 }
 
 fn default_mode() -> String {
@@ -386,6 +411,8 @@ pub enum RunTrigger {
     /// Fired by a persisted wakeup registry entry coming due (P3), rather than
     /// by the task's own schedule, an event, or a manual/daemon invocation.
     Wakeup,
+    /// Fired by a watched file set changing (U3), after a trailing debounce.
+    FileChange,
 }
 
 /// One run of one task, persisted under `<task-id>/runs/<run_id>.json`.
@@ -609,6 +636,376 @@ pub fn within_catch_up_window(due_at: i64, now: i64, window_secs: u64) -> bool {
 // P2.5 static dependency graph + event triggers
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// U3: file-change triggers (trailing-edge debounce, at-least-once).
+// Leaf-crate only: hand-written glob/FNV/fingerprint, no new dependency.
+// CLI tick_once is the sole writer; daemon only reads via file_events_pending.
+// ---------------------------------------------------------------------------
+
+pub fn file_events_root() -> PathBuf {
+    schedules_root().join("file_events")
+}
+
+pub fn state_key(task_id: &str, glob: &str, cwd: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for part in [task_id, glob, cwd] {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+pub fn glob_matches(pattern: &str, relative_path: &str) -> bool {
+    fn seg(p: &[char], t: &[char]) -> bool {
+        if p.is_empty() {
+            return t.is_empty();
+        }
+        match p[0] {
+            '*' => seg(&p[1..], t) || (!t.is_empty() && seg(p, &t[1..])),
+            '?' => !t.is_empty() && seg(&p[1..], &t[1..]),
+            c => !t.is_empty() && t[0] == c && seg(&p[1..], &t[1..]),
+        }
+    }
+    fn parts(p: &[&str], t: &[&str]) -> bool {
+        if p.is_empty() {
+            return t.is_empty();
+        }
+        if p[0] == "**" {
+            return parts(&p[1..], t) || (!t.is_empty() && parts(p, &t[1..]));
+        }
+        let pc: Vec<char> = p[0].chars().collect();
+        let tc: Vec<char> = t.first().copied().unwrap_or_default().chars().collect();
+        !t.is_empty() && seg(&pc, &tc) && parts(&p[1..], &t[1..])
+    }
+    let pat: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let txt: Vec<&str> = relative_path.split('/').filter(|s| !s.is_empty()).collect();
+    parts(&pat, &txt)
+}
+
+pub fn fingerprint_of(entries: &[(String, i64, u32, u64)]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for (path, secs, nanos, len) in entries {
+        for byte in path.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        for value in [*secs as u64, *nanos as u64, *len] {
+            for shift in 0..8 {
+                hash ^= (value >> (shift * 8)) & 0xff;
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        }
+    }
+    format!("{hash:016x}")
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileTriggerState {
+    pub key: String,
+    pub task_id: String,
+    pub glob: String,
+    pub cwd: String,
+    pub fingerprint: String,
+    pub first_seen_at: i64,
+    /// Max mtime (epoch secs) of the observed file set -- the real change instant,
+    /// used as due_at for the shared catch-up window (not the poll instant).
+    #[serde(default)]
+    pub max_mtime: i64,
+    #[serde(default)]
+    pub last_fired_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEventHit {
+    pub task_id: String,
+    pub glob: String,
+    pub cwd: String,
+    pub key: String,
+    pub due_at: i64,
+    pub fingerprint: String,
+}
+
+fn file_event_path_in(root: &std::path::Path, key: &str) -> PathBuf {
+    root.join(format!("{key}.json"))
+}
+fn load_file_state_in(root: &std::path::Path, key: &str) -> Option<FileTriggerState> {
+    serde_json::from_slice(&std::fs::read(file_event_path_in(root, key)).ok()?).ok()
+}
+fn save_file_state_in(root: &std::path::Path, state: &FileTriggerState) -> std::io::Result<()> {
+    std::fs::create_dir_all(root)?;
+    let bytes = serde_json::to_vec_pretty(state)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    std::fs::write(file_event_path_in(root, &state.key), bytes)
+}
+
+fn scan_file_trigger(
+    cwd: &std::path::Path,
+    glob: &str,
+) -> std::io::Result<Vec<(String, i64, u32, u64)>> {
+    fn walk(
+        dir: &std::path::Path,
+        base: &std::path::Path,
+        glob: &str,
+        out: &mut Vec<(String, i64, u32, u64)>,
+    ) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                walk(&path, base, glob, out)?;
+            } else if meta.is_file() {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if glob_matches(glob, &rel) {
+                    let since = meta
+                        .modified()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default();
+                    out.push((
+                        rel,
+                        since.as_secs() as i64,
+                        since.subsec_nanos(),
+                        meta.len(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(cwd, cwd, glob, &mut out)?;
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+pub fn observe_file_events_in(
+    root: &std::path::Path,
+    tasks: &[ScheduleTask],
+    now: i64,
+    catch_up_secs: u64,
+) -> usize {
+    let mut failures = 0usize;
+    for task in tasks {
+        if !task.enabled {
+            continue;
+        }
+        for trigger in &task.file_triggers {
+            let cwd = trigger.cwd.as_deref().unwrap_or(&task.cwd);
+            let Ok(entries) = scan_file_trigger(std::path::Path::new(cwd), &trigger.glob) else {
+                failures += 1;
+                continue;
+            };
+            let fingerprint = fingerprint_of(&entries);
+            let max_mtime = entries
+                .iter()
+                .map(|(_, secs, _, _)| *secs)
+                .max()
+                .unwrap_or(now);
+            let key = state_key(&task.id, &trigger.glob, cwd);
+            match load_file_state_in(root, &key) {
+                None => {
+                    let state = FileTriggerState {
+                        key,
+                        task_id: task.id.clone(),
+                        glob: trigger.glob.clone(),
+                        cwd: cwd.to_string(),
+                        fingerprint,
+                        first_seen_at: now,
+                        max_mtime,
+                        last_fired_at: None,
+                    };
+                    if save_file_state_in(root, &state).is_err() {
+                        failures += 1;
+                    }
+                }
+                Some(mut state) if state.fingerprint != fingerprint => {
+                    state.fingerprint = fingerprint;
+                    state.max_mtime = max_mtime;
+                    // A change that already fell outside the catch-up window
+                    // must still surface to the CLI so it records a visible
+                    // Skipped entry. Anchor at the real change instant so the
+                    // debounce is already elapsed; fresh changes use `now`.
+                    state.first_seen_at = if within_catch_up_window(max_mtime, now, catch_up_secs) {
+                        now
+                    } else {
+                        max_mtime
+                    };
+                    if save_file_state_in(root, &state).is_err() {
+                        failures += 1;
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    failures
+}
+
+pub fn due_file_events_in(
+    root: &std::path::Path,
+    tasks: &[ScheduleTask],
+    now: i64,
+    catch_up_secs: u64,
+) -> Vec<FileEventHit> {
+    let mut hits = Vec::new();
+    for task in tasks {
+        if !task.enabled {
+            continue;
+        }
+        for trigger in &task.file_triggers {
+            let cwd = trigger.cwd.as_deref().unwrap_or(&task.cwd);
+            let key = state_key(&task.id, &trigger.glob, cwd);
+            let Some(state) = load_file_state_in(root, &key) else {
+                continue;
+            };
+            if state
+                .last_fired_at
+                .is_some_and(|f| f >= state.first_seen_at)
+            {
+                continue;
+            }
+            let debounce = trigger.debounce_secs.min(3600);
+            if now.saturating_sub(state.first_seen_at) < debounce as i64 {
+                continue;
+            }
+            // Do NOT filter by catch-up here: the CLI needs the hit to record a
+            // visible `Skipped` ledger entry for misses older than the window.
+            // due_at is the real change instant (max mtime), not the poll instant.
+            let _ = catch_up_secs; // kept in signature for API stability
+            hits.push(FileEventHit {
+                task_id: task.id.clone(),
+                glob: trigger.glob.clone(),
+                cwd: cwd.to_string(),
+                key,
+                due_at: state.max_mtime,
+                fingerprint: state.fingerprint.clone(),
+            });
+        }
+    }
+    hits
+}
+
+pub fn due_file_events(now: i64, catch_up_secs: u64) -> Vec<FileEventHit> {
+    due_file_events_in(&file_events_root(), &list(), now, catch_up_secs)
+}
+
+pub fn file_events_pending(now: i64, catch_up_secs: u64) -> bool {
+    // READ-ONLY by contract (design §5): the daemon must never write trigger
+    // state. Anchors are established/advanced solely by the CLI tick. Use a
+    // cheap stat-only probe: if the persisted fingerprint differs from what is
+    // on disk, a change is pending and the tick subprocess should run.
+    let tasks = list();
+    if tasks.iter().all(|t| t.file_triggers.is_empty()) {
+        return false;
+    }
+    let root = file_events_root();
+    for task in tasks.iter().filter(|t| t.enabled) {
+        for trigger in &task.file_triggers {
+            let cwd = trigger.cwd.as_deref().unwrap_or(&task.cwd);
+            let Ok(entries) = scan_file_trigger(std::path::Path::new(cwd), &trigger.glob) else {
+                continue; // fail closed: stat error is not a pending change
+            };
+            let fingerprint = fingerprint_of(&entries);
+            let key = state_key(&task.id, &trigger.glob, cwd);
+            let changed = match load_file_state_in(&root, &key) {
+                None => true, // no baseline yet -> tick will establish it
+                Some(state) => state.fingerprint != fingerprint,
+            };
+            // Any un-consumed due hit wakes the CLI. The CLI — not the daemon —
+            // decides catch-up and records the visible Skipped ledger entry.
+            let ready = !due_file_events_in(&root, std::slice::from_ref(task), now, catch_up_secs)
+                .is_empty();
+            if changed || ready {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn claim_file_event_in(root: &std::path::Path, hit: &FileEventHit, now: i64) -> bool {
+    let existing = load_file_state_in(root, &hit.key);
+    if existing
+        .as_ref()
+        .is_some_and(|s| s.last_fired_at.is_some_and(|f| f >= s.first_seen_at))
+    {
+        return false;
+    }
+    let Some(mut state) = existing else {
+        return false;
+    };
+    if state.fingerprint != hit.fingerprint {
+        return false;
+    }
+    state.last_fired_at = Some(now);
+    save_file_state_in(root, &state).is_ok()
+}
+
+pub fn claim_file_event(hit: &FileEventHit, now: i64) -> bool {
+    claim_file_event_in(&file_events_root(), hit, now)
+}
+
+pub(crate) fn validate_file_triggers_syntax(tasks: &[ScheduleTask]) -> Vec<GraphError> {
+    let mut errors = Vec::new();
+    let ids: std::collections::HashSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+    for task in tasks {
+        for event in &task.triggers {
+            if !ids.contains(event.as_str()) {
+                errors.push(GraphError::UnknownTrigger {
+                    task: task.id.clone(),
+                    event: event.clone(),
+                });
+            }
+        }
+        for trigger in &task.file_triggers {
+            let g = &trigger.glob;
+            if g.is_empty() || g.starts_with('/') || g.split('/').any(|s| s == "..") {
+                errors.push(GraphError::InvalidFileGlob {
+                    task: task.id.clone(),
+                    glob: g.clone(),
+                    reason: "glob must be relative and must not contain '..'".into(),
+                });
+            }
+        }
+    }
+    errors
+}
+
+pub fn validate_file_triggers_io(tasks: &[ScheduleTask]) -> Vec<GraphError> {
+    let mut errors = Vec::new();
+    let schedules = schedules_root();
+    for task in tasks {
+        for trigger in &task.file_triggers {
+            let cwd = trigger.cwd.as_deref().unwrap_or(&task.cwd);
+            let path = std::path::Path::new(cwd);
+            let reason = if cwd.is_empty() {
+                Some("empty cwd")
+            } else if !path.is_dir() {
+                Some("not a directory")
+            } else if path.starts_with(&schedules) {
+                Some("cwd must not be inside the schedules metadata directory")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                errors.push(GraphError::InvalidFileCwd {
+                    task: task.id.clone(),
+                    cwd: cwd.to_string(),
+                    reason: reason.into(),
+                });
+            }
+        }
+    }
+    errors
+}
 /// A problem found while validating the dependency graph.
 ///
 /// Every problem is reported rather than repaired: silently dropping an unknown
@@ -624,6 +1021,23 @@ pub enum GraphError {
     Cycle { tasks: Vec<String> },
     /// Two tasks share one id, so a dependency edge is ambiguous.
     DuplicateId { id: String },
+    /// A trigger names an event that no task emits (the legacy "on_file_change"
+    /// string silently never fired; this makes it a visible load-time error).
+    UnknownTrigger { task: String, event: String },
+    /// A file-trigger glob is empty, absolute, escapes via `..`, or points into
+    /// the schedules metadata subtree (self-triggering risk).
+    InvalidFileGlob {
+        task: String,
+        glob: String,
+        reason: String,
+    },
+    /// A file-trigger cwd is empty, escaping, missing, not a directory, or in
+    /// the schedules metadata subtree.
+    InvalidFileCwd {
+        task: String,
+        cwd: String,
+        reason: String,
+    },
 }
 
 impl std::fmt::Display for GraphError {
@@ -635,6 +1049,16 @@ impl std::fmt::Display for GraphError {
             Self::SelfDependency { task } => write!(f, "task `{task}` depends on itself"),
             Self::Cycle { tasks } => write!(f, "dependency cycle: {}", tasks.join(" -> ")),
             Self::DuplicateId { id } => write!(f, "duplicate task id `{id}`"),
+            Self::UnknownTrigger { task, event } => write!(
+                f,
+                "task `{task}` has unknown trigger `{event}` (use `file_triggers` for file changes)"
+            ),
+            Self::InvalidFileGlob { task, glob, reason } => {
+                write!(f, "task `{task}` has invalid file glob `{glob}`: {reason}")
+            }
+            Self::InvalidFileCwd { task, cwd, reason } => {
+                write!(f, "task `{task}` has invalid file cwd `{cwd}`: {reason}")
+            }
         }
     }
 }
@@ -650,7 +1074,9 @@ impl std::error::Error for GraphError {}
 pub fn validate_graph(tasks: &[ScheduleTask]) -> Vec<GraphError> {
     use std::collections::HashMap;
 
-    let mut errors = Vec::new();
+    // U3: syntax errors (unknown trigger names, malformed globs) are part of
+    // the graph contract so every call site reports them uniformly.
+    let mut errors = validate_file_triggers_syntax(tasks);
     let mut by_id: HashMap<&str, usize> = HashMap::new();
     for (idx, task) in tasks.iter().enumerate() {
         if by_id.insert(task.id.as_str(), idx).is_some() {
@@ -1202,6 +1628,7 @@ mod tests {
             last_run_id: None,
             depends_on: Vec::new(),
             triggers: Vec::new(),
+            file_triggers: Vec::new(),
         }
     }
 
@@ -1840,6 +2267,7 @@ mod graph_tests {
             last_run_id: None,
             depends_on: depends_on.iter().map(|s| s.to_string()).collect(),
             triggers: triggers.iter().map(|s| s.to_string()).collect(),
+            file_triggers: Vec::new(),
         }
     }
 
@@ -2030,6 +2458,138 @@ mod graph_tests {
             vec!["a".to_string()],
             "a failed dependency must still hold `b`"
         );
+    }
+    #[test]
+    fn file_trigger_helpers_are_deterministic() {
+        assert!(glob_matches("src/**/*.rs", "src/a/b.rs"));
+        assert!(glob_matches("*.md", "README.md"));
+        assert!(glob_matches("?.txt", "a.txt"));
+        assert!(!glob_matches("*.md", "src/a.md"));
+        assert_ne!(state_key("a", "bc", "d"), state_key("ab", "c", "d"));
+        let e = [("a.rs".into(), 1i64, 2u32, 3u64), ("b.rs".into(), 4, 5, 6)];
+        assert_eq!(fingerprint_of(&e), fingerprint_of(&e));
+        assert_ne!(fingerprint_of(&e), fingerprint_of(&e[..1]));
+    }
+
+    #[test]
+    fn trailing_debounce_fires_once_after_quiet_window() {
+        let tmp = std::env::temp_dir().join(format!("u3_debounce_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let watch = tmp.join("watch");
+        std::fs::create_dir_all(&watch).unwrap();
+        std::fs::write(watch.join("a.txt"), b"v1").unwrap();
+        let root = tmp.join("state");
+        let task = ScheduleTask {
+            id: "t1".into(),
+            title: "t".into(),
+            prompt: "p".into(),
+            cwd: tmp.to_string_lossy().into_owned(),
+            schedule: Schedule::Hourly,
+            permission_mode: "plan".into(),
+            notify: "important".into(),
+            enabled: true,
+            created_at: 0,
+            last_run_at: None,
+            last_status: None,
+            last_run_id: None,
+            depends_on: vec![],
+            triggers: vec![],
+            file_triggers: vec![FileTrigger {
+                glob: "*.txt".into(),
+                cwd: Some(watch.to_string_lossy().into_owned()),
+                debounce_secs: 2,
+            }],
+        };
+        observe_file_events_in(&root, std::slice::from_ref(&task), 100, 3600);
+        assert!(due_file_events_in(&root, std::slice::from_ref(&task), 100, 3600).is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::write(watch.join("a.txt"), b"v2-longer").unwrap();
+        observe_file_events_in(&root, std::slice::from_ref(&task), 101, 3600);
+        assert!(due_file_events_in(&root, std::slice::from_ref(&task), 102, 3600).is_empty());
+        let hits = due_file_events_in(&root, std::slice::from_ref(&task), 103, 3600);
+        assert_eq!(hits.len(), 1);
+        assert!(claim_file_event_in(&root, &hits[0], 103));
+        assert!(due_file_events_in(&root, std::slice::from_ref(&task), 200, 3600).is_empty());
+        assert!(!claim_file_event_in(&root, &hits[0], 104));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn stale_change_surfaces_as_due_hit_for_skipped_ledger() {
+        let tmp = std::env::temp_dir().join(format!("u3_stale_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let watch = tmp.join("watch");
+        std::fs::create_dir_all(&watch).unwrap();
+        std::fs::write(watch.join("a.txt"), b"old").unwrap();
+        // Backdate mtime far outside the catch-up window.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::options()
+            .write(true)
+            .open(watch.join("a.txt"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let root = tmp.join("state");
+        let task = ScheduleTask {
+            id: "stale".into(),
+            title: "t".into(),
+            prompt: "p".into(),
+            cwd: tmp.to_string_lossy().into_owned(),
+            schedule: Schedule::Hourly,
+            permission_mode: "plan".into(),
+            notify: "important".into(),
+            enabled: true,
+            created_at: 0,
+            last_run_at: None,
+            last_status: None,
+            last_run_id: None,
+            depends_on: vec![],
+            triggers: vec![],
+            file_triggers: vec![FileTrigger {
+                glob: "*.txt".into(),
+                cwd: Some(watch.to_string_lossy().into_owned()),
+                debounce_secs: 2,
+            }],
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        // First observe establishes baseline at now.
+        observe_file_events_in(&root, std::slice::from_ref(&task), now, 3600);
+        // A change with stale mtime: anchor must be backdated so the hit is due
+        // (and the CLI can record Skipped) rather than silently swallowed.
+        std::fs::write(watch.join("a.txt"), b"new-and-longer").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(watch.join("a.txt"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        observe_file_events_in(&root, std::slice::from_ref(&task), now, 60);
+        let hits = due_file_events_in(&root, std::slice::from_ref(&task), now, 60);
+        assert_eq!(hits.len(), 1);
+        assert!(!within_catch_up_window(hits[0].due_at, now, 60));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn file_trigger_validation_rejects_legacy_placeholder_and_bad_glob() {
+        let t = task("t-legacy", &[], &["on_file_change"]);
+        let errors = validate_graph(std::slice::from_ref(&t));
+        assert!(errors
+            .iter()
+            .any(|e| matches!(e, GraphError::UnknownTrigger { .. })));
+        let mut t2 = task("t-bad-glob", &[], &[]);
+        t2.file_triggers = vec![FileTrigger {
+            glob: "../x".into(),
+            cwd: None,
+            debounce_secs: 30,
+        }];
+        let errors = validate_graph(std::slice::from_ref(&t2));
+        assert!(errors
+            .iter()
+            .any(|e| matches!(e, GraphError::InvalidFileGlob { .. })));
     }
 }
 

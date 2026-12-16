@@ -9,7 +9,9 @@
 
 use super::{err, ok};
 use async_trait::async_trait;
-use rustcode_config::schedule::{list, save, validate_graph, Schedule, ScheduleTask};
+use rustcode_config::schedule::{
+    list, save, validate_file_triggers_io, validate_graph, Schedule, ScheduleTask,
+};
 use rustcode_kernel::tool::{Tool, ToolContext, ToolResult};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -237,12 +239,14 @@ impl Tool for ScheduleTaskTool {
             last_run_id: None,
             depends_on,
             triggers,
+            file_triggers: Vec::new(),
         };
 
         // 校验：依赖环（validate_graph 三色 DFS）+ 依赖存在性。
         let mut all = list();
         all.push(task.clone());
-        let errors = validate_graph(&all);
+        let mut errors = validate_graph(&all);
+        errors.extend(validate_file_triggers_io(&all));
         if !errors.is_empty() {
             return err(format!("schedule_task: 依赖图校验失败: {:?}", errors));
         }

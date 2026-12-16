@@ -5648,6 +5648,7 @@ fn spawn_schedule_tick() {
         return;
     };
     let interval = cfg.tick_interval();
+    let catch_up_window_secs = cfg.catch_up_window_secs;
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(interval);
         tick.tick().await; // consume the immediate first tick (same as the idle watchdog)
@@ -5656,7 +5657,10 @@ fn spawn_schedule_tick() {
             let now_secs = now_unix_ms() / 1000;
             let pending = rustcode_config::schedule::due_tasks(now_secs)
                 .into_iter()
-                .any(|(task, _)| !rustcode_config::schedule::run_lock_is_held(&task.id));
+                .any(|(task, _)| !rustcode_config::schedule::run_lock_is_held(&task.id))
+                // U3: file-change triggers are detected here (read-only) and
+                // fired by the very same `schedule tick --once` subprocess.
+                || rustcode_config::schedule::file_events_pending(now_secs, catch_up_window_secs);
             if !pending {
                 continue;
             }

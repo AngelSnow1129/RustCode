@@ -135,11 +135,13 @@ impl ScheduleEditor {
             last_run_id: None,
             depends_on,
             triggers,
+            file_triggers: Vec::new(),
         };
 
         let mut tasks = rustcode_config::schedule::list();
         tasks.push(candidate.clone());
-        let errs = rustcode_config::schedule::validate_graph(&tasks);
+        let mut errs = rustcode_config::schedule::validate_graph(&tasks);
+        errs.extend(rustcode_config::schedule::validate_file_triggers_io(&tasks));
         if !errs.is_empty() {
             self.error = Some(
                 errs.iter()
@@ -445,6 +447,7 @@ mod tests {
             last_run_id: None,
             depends_on: Vec::new(),
             triggers: Vec::new(),
+            file_triggers: Vec::new(),
         }
     }
 

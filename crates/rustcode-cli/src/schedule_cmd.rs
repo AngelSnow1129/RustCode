@@ -275,6 +275,7 @@ pub fn build_task(
         // referenced task ids are known to exist.
         depends_on: dag.depends_on.clone(),
         triggers: dag.triggers.clone(),
+        file_triggers: Vec::new(),
     }
 }
 
@@ -521,7 +522,8 @@ pub async fn handle_schedule(cli: ScheduleCli) -> Result<i32> {
             );
             let mut all = schedule::list();
             all.push(task.clone());
-            let errors = schedule::validate_graph(&all);
+            let mut errors = schedule::validate_graph(&all);
+            errors.extend(schedule::validate_file_triggers_io(&all));
             if !errors.is_empty() {
                 for e in &errors {
                     eprintln!("schedule: 依赖图校验失败: {e}");
@@ -642,7 +644,11 @@ pub async fn handle_schedule(cli: ScheduleCli) -> Result<i32> {
         }
 
         ScheduleCli::Validate => {
-            let errors = schedule::validate_graph(&schedule::list());
+            let tasks = schedule::list();
+            let mut errors = schedule::validate_graph(&tasks);
+            // U3: IO checks (cwd exists / not inside schedules metadata) are
+            // deliberately separate from the pure graph validator.
+            errors.extend(schedule::validate_file_triggers_io(&tasks));
             if errors.is_empty() {
                 println!("schedule: 依赖图校验通过（无环、无悬空边）");
                 Ok(0)
@@ -980,6 +986,67 @@ async fn tick_once() -> Result<i32> {
     }
     let now = unix_now().0;
     let mut failed = false;
+
+    // U3: file-change triggers. Fail closed if the graph is invalid (so file
+    // events never bypass a broken dependency graph); observe once to persist
+    // the trailing-debounce anchor, then fire hits that are past the quiet
+    // window. claim_file_event runs AFTER the fire (at-least-once). A concurrent
+    // tick that already claimed the same fingerprint is a no-op.
+    let all_tasks = schedule::list();
+    if !schedule::validate_graph(&all_tasks).is_empty() {
+        eprintln!("[ERROR] invalid schedule graph; skipping file-change events");
+    } else if all_tasks.iter().any(|t| !t.file_triggers.is_empty()) {
+        let observe_failures = schedule::observe_file_events_in(
+            &schedule::file_events_root(),
+            &all_tasks,
+            now,
+            cfg.catch_up_window_secs,
+        );
+        if observe_failures > 0 {
+            eprintln!(
+                "[WARN] {observe_failures} file trigger(s) could not be observed (stat failed)"
+            );
+        }
+        for hit in schedule::due_file_events_in(
+            &schedule::file_events_root(),
+            &all_tasks,
+            now,
+            cfg.catch_up_window_secs,
+        ) {
+            if !schedule::within_catch_up_window(hit.due_at, now, cfg.catch_up_window_secs) {
+                // Too old: record a visible skip, then claim so it is not retried.
+                if schedule::record_catch_up_skip(&hit.task_id, now).is_some() {
+                    println!(
+                        "{}",
+                        t(Msg::CliSchedTickSkippedWindow {
+                            id: &hit.task_id,
+                            due: &format_epoch(hit.due_at),
+                        })
+                    );
+                }
+                let _ = schedule::claim_file_event(&hit, now);
+                continue;
+            }
+            match run_task_with(&hit.task_id, RunTrigger::FileChange, true).await {
+                Ok(RunAttempt::Ran(code)) => {
+                    if code != 0 {
+                        failed = true;
+                    }
+                }
+                Ok(RunAttempt::Busy) => {
+                    println!("{}", t(Msg::CliSchedTickBusy { id: &hit.task_id }));
+                    continue; // do not claim: another runner holds the lock
+                }
+                Err(error) => {
+                    // A vanished/corrupt task must not abort the whole tick.
+                    eprintln!("[ERROR] file-change task {}: {error}", hit.task_id);
+                    failed = true;
+                    continue;
+                }
+            }
+            let _ = schedule::claim_file_event(&hit, now);
+        }
+    }
 
     for (task, due_at) in schedule::due_tasks(now) {
         // A miss older than the catch-up window must NOT run: hours-old work
@@ -1441,6 +1508,7 @@ mod tests {
             last_run_id: None,
             depends_on: Vec::new(),
             triggers: Vec::new(),
+            file_triggers: Vec::new(),
         }
     }
 

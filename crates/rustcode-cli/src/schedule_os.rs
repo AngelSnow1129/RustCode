@@ -792,6 +792,7 @@ mod tests {
             last_run_id: None,
             depends_on: Vec::new(),
             triggers: Vec::new(),
+            file_triggers: Vec::new(),
         }
     }
 

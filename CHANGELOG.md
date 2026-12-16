@@ -6,6 +6,23 @@
 
 ## [Unreleased]
 
+### U3：后沿去抖文件监听（定时任务事件触发，2026-12-16）
+
+> 持续任务五期的最后一块。设计冻结 + 实现 + G4 三轮（R3 approve）。交接件见 `.codebuddy/artifacts/2026-12-16-onfilechange-design/`。
+
+#### 1. 行为变化
+
+| 项 | 变更 | 效果 |
+|---|---|---|
+| config/schedule.rs | ScheduleTask 加 file_triggers（#[serde(default)]）；手写 glob/FNV/指纹；observe/due/claim/validate_io 纯函数 | 旧 JSON 原样解析；文件变化按后沿静默窗口（per-trigger 默认 30s）合并为一次任务触发 |
+| cli/schedule_cmd.rs + daemon/lib.rs | tick_once 接 observe→due→claim→fire；daemon 只读 pending 探测 | 文件事件复用唯一 tick/runtime 入口；超窗记 Skipped 账本，无静默吞 |
+| GraphError/RunTrigger | 新变体 UnknownTrigger/InvalidFileGlob/InvalidFileCwd + FileChange | 旧 triggers:[on_file_change] 从静默不触发变为加载期可见错误 |
+
+#### 2. 风险 / 验证
+
+- G4 三轮：R1（daemon 越权写 blocker + 3 major）→ R2（超窗静默吞 major）→ R3 approve。
+- 已知边界：同秒幂等整秒比较、无命令行参数入口（MVP 仅 JSON）、并发双 tick 无专门单测、检测延迟 60s。
+- cargo check 0 警告；config lib 409/409（含 4 U3 单测）；capabilities 932；daemon 329；clippy 0。
 ### 多专家团：Windows ACL 修复 + IM 连通性探针补全（2026-12-16）
 
 > 3 个专家 agent 并行（U3 架构裁决 / U5 ACL / IM 探针），主会话统一验证 + 三路 G4。交接件见 `.codebuddy/artifacts/2026-12-16-expert-teams-round1/`。
