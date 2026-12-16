@@ -66,8 +66,8 @@ fn restrict_to_owner_windows(file: &File, path: &Path) -> Result<()> {
     use windows_sys::Win32::Security::{
         AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
         InitializeSecurityDescriptor, SetKernelObjectSecurity, SetSecurityDescriptorDacl,
-        ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, PSID, SECURITY_DESCRIPTOR, TOKEN_QUERY,
-        TOKEN_USER, TokenUser, ACL_REVISION,
+        TokenUser, ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, PSID,
+        SECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -160,7 +160,7 @@ fn restrict_to_owner_windows(file: &File, path: &Path) -> Result<()> {
     outcome?;
     if let Some(err) = close_error {
         return Err(
-            anyhow::Error::new(err).context("atomic_write: Windows ACL CloseHandle(token) failed"),
+            anyhow::Error::new(err).context("atomic_write: Windows ACL CloseHandle(token) failed")
         );
     }
     Ok(())
