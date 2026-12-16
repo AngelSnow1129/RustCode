@@ -28,7 +28,7 @@
 //!   would refuse to serve cannot be silently saved from the WebUI.
 
 use axum::{extract::Path, http::StatusCode, response::IntoResponse, Json};
-use rustcode_capabilities::im_probe::endpoint_host;
+use rustcode_capabilities::im_probe::{endpoint_host, ImProbeError};
 use rustcode_config::config::im::{ImChannelConfig, ImConfig, ImPlatform};
 use rustcode_config::i18n::{t, Msg};
 use serde::{Deserialize, Serialize};
@@ -220,8 +220,8 @@ pub struct TestImChannelRequest {
 /// Verdict of one connectivity test.
 ///
 /// `message` is the localized human-readable summary. On success `endpoint_host`
-/// names the host the gateway issued (for display only) -- the dial ticket and
-/// the expanded credentials are NEVER included: this response goes to a browser.
+/// names the host the probe reached, if any (for display only) -- the dial ticket
+/// and the expanded credentials are NEVER included: this response goes to a browser.
 #[derive(Debug, Clone, Serialize)]
 pub struct ImTestResult {
     pub ok: bool,
@@ -240,14 +240,18 @@ pub struct ImTestResult {
 /// - `400` — unknown platform spelling, or a required credential that is unset
 ///   or expands to empty (the caller must fix the channel first);
 /// - `200` with `ok: false` — the route answered but the *test* failed (probe
-///   error, or a platform whose probe is not implemented yet).
+///   error, e.g. rejected credentials or an unreachable endpoint).
 ///
 /// A disabled channel is still testable on purpose: verifying credentials
 /// before flipping the master switch is the normal sequence. The gateway
 /// override honors the same `RUSTCODE_DINGTALK_GATEWAY` env the CLI serve path
 /// uses, so the test exercises the endpoint the channel will actually dial.
+/// Feishu checks `app_id`/`app_secret` against the first-party
+/// `tenant_access_token` endpoint. WeCom has no public verification endpoint,
+/// so its "test" is an OFFLINE configuration check and the verdict says so
+/// explicitly -- it never claims server-side connectivity was verified.
 pub async fn test_im_channel(Json(req): Json<TestImChannelRequest>) -> impl IntoResponse {
-    use rustcode_capabilities::im_probe::probe_dingtalk;
+    use rustcode_capabilities::im_probe::{probe_dingtalk, probe_feishu, probe_wecom};
 
     let config = match load_im_config() {
         Ok(config) => config,
@@ -274,9 +278,17 @@ pub async fn test_im_channel(Json(req): Json<TestImChannelRequest>) -> impl Into
     };
     let platform_str = platform.as_str();
 
-    // Only DingTalk has a probe today. Feishu/WeCom report "unsupported"
-    // plainly instead of pretending the channel is broken.
-    let probe = match platform {
+    /// Normalized result of any platform probe. Each native probe carries
+    /// different extras (DingTalk returns a dial ticket); only the display host
+    /// and the online/offline distinction belong in a browser-facing verdict.
+    enum ProbeOutcome {
+        /// A server-side check accepted the credentials; host is display-only.
+        Verified(Option<String>),
+        /// Only an offline configuration check was possible (WeCom).
+        Offline,
+    }
+
+    let outcome: Result<ProbeOutcome, ImProbeError> = match platform {
         ImPlatform::Dingtalk => {
             let Some(client_id) = channel.credential("client_id") else {
                 return test_missing_credential_response(req.index, platform_str, "client_id");
@@ -285,29 +297,61 @@ pub async fn test_im_channel(Json(req): Json<TestImChannelRequest>) -> impl Into
                 return test_missing_credential_response(req.index, platform_str, "client_secret");
             };
             let gateway = std::env::var("RUSTCODE_DINGTALK_GATEWAY").unwrap_or_default();
-            Some(probe_dingtalk(&client_id, &client_secret, &gateway).await)
+            probe_dingtalk(&client_id, &client_secret, &gateway)
+                .await
+                .map(|conn| ProbeOutcome::Verified(Some(endpoint_host(&conn.endpoint).to_string())))
         }
-        ImPlatform::Feishu | ImPlatform::Wecom => None,
+        ImPlatform::Feishu => {
+            let Some(app_id) = channel.credential("app_id") else {
+                return test_missing_credential_response(req.index, platform_str, "app_id");
+            };
+            let Some(app_secret) = channel.credential("app_secret") else {
+                return test_missing_credential_response(req.index, platform_str, "app_secret");
+            };
+            // Real server-side check: code == 0 from the token endpoint. Only
+            // the answered host reaches the verdict, never a token or secret.
+            probe_feishu(&app_id, &app_secret)
+                .await
+                .map(|conn| ProbeOutcome::Verified(Some(conn.host)))
+        }
+        ImPlatform::Wecom => {
+            let Some(bot_id) = channel.credential("bot_id") else {
+                return test_missing_credential_response(req.index, platform_str, "bot_id");
+            };
+            let Some(secret) = channel.credential("secret") else {
+                return test_missing_credential_response(req.index, platform_str, "secret");
+            };
+            // No public verification endpoint exists for the smart-bot long
+            // connection: check config completeness only, and say so in the
+            // verdict (never present this as a server handshake).
+            probe_wecom(&bot_id, &secret).map(|_| ProbeOutcome::Offline)
+        }
     };
 
-    let result = match probe {
-        Some(Ok(conn)) => {
-            let host = endpoint_host(&conn.endpoint);
-            ImTestResult {
-                ok: true,
-                platform: platform_str.to_string(),
-                message: t(Msg::DaemonImTestOk {
-                    platform: platform_str,
-                    endpoint_host: host,
-                })
-                .into_owned(),
-                endpoint_host: Some(host.to_string()),
-            }
-        }
-        Some(Err(error)) => {
-            // The probe's Display carries the gateway's response text for
-            // diagnosis; it never contains the credentials (they are only in
-            // the request body, which the gateway does not echo).
+    let result = match outcome {
+        Ok(ProbeOutcome::Verified(host)) => ImTestResult {
+            ok: true,
+            platform: platform_str.to_string(),
+            message: t(Msg::DaemonImTestOk {
+                platform: platform_str,
+                endpoint_host: host.as_deref().unwrap_or(""),
+            })
+            .into_owned(),
+            endpoint_host: host,
+        },
+        Ok(ProbeOutcome::Offline) => ImTestResult {
+            ok: true,
+            platform: platform_str.to_string(),
+            message: t(Msg::DaemonImTestOkOffline {
+                platform: platform_str,
+            })
+            .into_owned(),
+            endpoint_host: None,
+        },
+        Err(error) => {
+            // Probe Display carries only platform diagnostics (HTTP status,
+            // Feishu code, missing field names) -- never the request body or
+            // an expanded credential.
             let detail = error.to_string();
             ImTestResult {
                 ok: false,
@@ -320,15 +364,6 @@ pub async fn test_im_channel(Json(req): Json<TestImChannelRequest>) -> impl Into
                 endpoint_host: None,
             }
         }
-        None => ImTestResult {
-            ok: false,
-            platform: platform_str.to_string(),
-            message: t(Msg::DaemonImTestUnsupported {
-                platform: platform_str,
-            })
-            .into_owned(),
-            endpoint_host: None,
-        },
     };
     Json(result).into_response()
 }

@@ -1663,11 +1663,16 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
             )
             .into(),
         Msg::DaemonImTestOk { platform, endpoint_host } =>
-            format!("IM 渠道测试成功（`{platform}`）；网关已签发连接端点 `{endpoint_host}`").into(),
+            format!("IM 渠道测试通过（`{platform}`，端点主机 `{endpoint_host}`）").into(),
+        Msg::DaemonImTestOkOffline { platform } =>
+            format!(
+                "IM 渠道 `{platform}` 通过离线配置校验：凭据齐全，但未做服务端连通性验证（该平台没有公开验证端点）"
+            )
+            .into(),
         Msg::DaemonImTestFailed { platform, error } =>
             format!("IM 渠道测试失败（`{platform}`）：{error}").into(),
         Msg::DaemonImTestUnsupported { platform } =>
-            format!("暂不支持 `{platform}` 的连通性测试（仅支持 `dingtalk`）").into(),
+            format!("暂不支持 `{platform}` 的连通性测试").into(),
         Msg::ImAdminCredentialEmpty { field } =>
             format!("凭据 `{field}` 为空；请传环境变量引用，如 $DINGTALK_CLIENT_SECRET").into(),
         Msg::ImAdminCredentialBadVarName { field } =>
@@ -1731,7 +1736,7 @@ Msg::CmdDescBackground => "在隔离的后台上下文中运行一次性任务�
         Msg::ImAdminCheckFailed { position, error } =>
             format!("IM 渠道 #{position} 检查失败：{error}").into(),
         Msg::ImAdminCheckUnsupported { platform } =>
-            format!("暂不支持 `{platform}` 的连通性检查（仅支持 `dingtalk`）").into(),
+            format!("暂不支持 `{platform}` 的连通性检查").into(),
         Msg::ImAdminNotFound { platform } =>
             format!("未找到平台 `{platform}` 的 IM 渠道；请先 `rustcode im list`").into(),
         Msg::ImAdminRemoved { platform, project } =>

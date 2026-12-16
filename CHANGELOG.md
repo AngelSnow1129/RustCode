@@ -6,6 +6,24 @@
 
 ## [Unreleased]
 
+### 多专家团：Windows ACL 修复 + IM 连通性探针补全（2026-12-16）
+
+> 3 个专家 agent 并行（U3 架构裁决 / U5 ACL / IM 探针），主会话统一验证 + 三路 G4。交接件见 `.codebuddy/artifacts/2026-12-16-expert-teams-round1/`。
+
+#### 1. 行为变化
+
+| 项 | 变更 | 效果 |
+|---|---|---|
+| capabilities/fs.rs + setup/fs_atomic.rs | 共用 apply_file_mode；cfg(windows) 用 windows-sys owner-only DACL；移除 TODO(P8-v2)；非 Unix owner-only 显式报错 | 含 OAuth token 的文件（mcp_auth.toml）在 Windows 不再继承父目录 ACL；零新增依赖 |
+| capabilities/im_probe.rs + daemon/api_im.rs | 新增 probe_feishu（token 端点验证）与 probe_wecom（离线、诚实标注）；/im/channels/test 三平台穷尽 | WebUI 可测试飞书/企微渠道（企微诚实标注未做服务端连通验证）；凭证不入错误文案 |
+| config/i18n | 新增 DaemonImTestOkOffline，双语更新 | 测试 verdict 文案中英一致 |
+| 2026-12-16-onfilechange-design（交接件） | U3 OnFileChange 架构裁决冻结：后沿去抖、at-least-once、IO 校验 4 调用点 | 设计 ready，代码留下一轮实现 |
+
+#### 2. 风险 / 验证
+
+- G4：B 曾报 Windows HANDLE 初始化 blocker（已修为 null_mut）；C approve；A 设计 1 critical + 2 major 已在修订记录消解。
+- Windows ACL 本容器无法编译验证（需 CI Windows job）；本地 Linux `cargo check --features setup,plugin,mcp` 0 警告。
+- 全量 lib 测试 capabilities 932/932 + daemon 329/329 + config(im) 50/50 全过。
 ### 网页调度只读面板（2026-12-16，WebUI 调度面补齐）
 
 > 补接上一批留下的 UI 面板缺口。交接件见 `.codebuddy/artifacts/2026-12-16-webui-schedule-dialog/`。G4 R1 发现展开竞态 major，令牌守卫修复后 R2 approve。

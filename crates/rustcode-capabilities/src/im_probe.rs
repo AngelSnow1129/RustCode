@@ -20,8 +20,20 @@
 //! uniform; the per-message `sessionWebhook` replies in the CLI adapter remain a
 //! documented BYO exemption instead.
 //!
-//! Error payloads never embed the client secret: details carry the gateway's
-//! response text (diagnostic gold), which the platform does not echo secrets in.
+//! Error payloads never embed credentials. DingTalk details carry the gateway's
+//! response text (diagnostic gold); the Feishu path reports only the platform
+//! `code`, and the WeCom path only names missing fields, so neither can reflect a
+//! secret back into a WebUI-visible verdict.
+//!
+//! Three platform checks share this module:
+//! - DingTalk (`probe_dingtalk`): the gateway handshake above, also used by the
+//!   CLI adapter (its result carries the WebSocket dial ticket).
+//! - Feishu (`probe_feishu`): a first-party `tenant_access_token` exchange;
+//!   `code == 0` means the app credentials were accepted. No long connection is
+//!   opened here.
+//! - WeCom (`probe_wecom`): OFFLINE configuration completeness only. The
+//!   smart-bot long connection has no public verification endpoint, so this
+//!   check never claims server-side connectivity was verified.
 
 use std::fmt;
 use std::time::Duration;
@@ -34,6 +46,14 @@ pub const DINGTALK_DEFAULT_GATEWAY: &str = "https://api.dingtalk.com";
 /// Topic for inbound bot messages. Both directions of the chatbot protocol use
 /// this one topic; the official SDK's `ChatbotMessage.TOPIC` is the same string.
 pub const DINGTALK_CHATBOT_TOPIC: &str = "/v1.0/im/bot/messages/get";
+
+/// Feishu tenant-access-token endpoint (first-party, not a BYO gateway).
+/// `code == 0` in the response means the app credentials were accepted.
+pub const FEISHU_TOKEN_URL: &str =
+    "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal";
+
+/// Host of [`FEISHU_TOKEN_URL`], returned for display in the WebUI verdict only.
+pub const FEISHU_TOKEN_HOST: &str = "open.feishu.cn";
 
 /// Budget for the whole probe request (handshake only; no WS is opened).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -162,6 +182,125 @@ pub async fn probe_dingtalk(
         });
     }
     parse_open_response(&text)
+}
+
+// ---------------------------------------------------------------------------
+// Feishu: app_id / app_secret against the tenant_access_token endpoint
+// ---------------------------------------------------------------------------
+
+/// Successful Feishu credential check. No token is retained: the probe only
+/// learns that the endpoint accepted the app credentials, plus the host to
+/// show in the verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeishuConnection {
+    /// Host of the token endpoint that answered (display only).
+    pub host: String,
+}
+
+/// Parse a Feishu `tenant_access_token/internal` response.
+///
+/// Feishu reports credential validity in the top-level `code`: `0` means
+/// accepted, anything else is an auth failure. Only that code is surfaced on
+/// failure -- the raw body is never echoed, so a hostile proxy reflecting the
+/// request cannot leak `app_id` / `app_secret` into a WebUI-visible error.
+pub fn parse_feishu_token_response(body: &str) -> Result<FeishuConnection, ImProbeError> {
+    let value: serde_json::Value = serde_json::from_str(body)
+        .map_err(|_| ImProbeError::Protocol("Feishu token response is not JSON".to_string()))?;
+    match value.get("code").and_then(|v| v.as_i64()) {
+        Some(0) => Ok(FeishuConnection {
+            host: FEISHU_TOKEN_HOST.to_string(),
+        }),
+        Some(code) => Err(ImProbeError::Auth {
+            platform: "feishu",
+            detail: format!("Feishu rejected the app credentials (code {code})"),
+        }),
+        None => Err(ImProbeError::Protocol(
+            "Feishu token response omitted code field".to_string(),
+        )),
+    }
+}
+
+/// Verify Feishu app credentials against the first-party token endpoint.
+///
+/// Credentials are passed in already expanded; this module never reads config
+/// or the environment. On success the caller gets only the answered host.
+pub async fn probe_feishu(
+    app_id: &str,
+    app_secret: &str,
+) -> Result<FeishuConnection, ImProbeError> {
+    // Single egress factory, same as the DingTalk probe: uniform TLS/proxy
+    // policy and a bounded whole-request budget.
+    let client = build_http_client(&HttpClientSpec {
+        request_timeout: Some(PROBE_TIMEOUT),
+        ..HttpClientSpec::default()
+    })
+    .map_err(|e| ImProbeError::Transport(format!("http client build failed: {e}")))?;
+
+    let body = serde_json::json!({ "app_id": app_id, "app_secret": app_secret });
+    let resp = client
+        .post(FEISHU_TOKEN_URL)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| ImProbeError::Transport(format!("Feishu token request failed: {e}")))?;
+    let status = resp.status();
+    if !status.is_success() {
+        // Status only: never echo the response body (a misconfigured proxy
+        // could reflect part of the request into it).
+        return Err(ImProbeError::Auth {
+            platform: "feishu",
+            detail: format!("Feishu token endpoint returned HTTP {status}"),
+        });
+    }
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| ImProbeError::Transport(format!("reading Feishu response failed: {e}")))?;
+    parse_feishu_token_response(&text)
+}
+
+// ---------------------------------------------------------------------------
+// WeCom: bot_id / secret -- offline configuration check only
+// ---------------------------------------------------------------------------
+
+/// Result of the WeCom offline check.
+///
+/// `server_verified` is ALWAYS `false`: the smart-bot long connection is
+/// client-initiated and has no public server-side credential-verification
+/// endpoint, so this probe deliberately does not claim a handshake it cannot
+/// perform. The caller's verdict text states the limitation explicitly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WecomConnection {
+    pub server_verified: bool,
+}
+
+/// Offline-only configuration check for WeCom.
+///
+/// Confirms both required fields are present and non-empty. Performs NO network
+/// I/O and therefore verifies NO server-side connectivity. Field names are
+/// named on failure, never their values (fail loud, no credential echo).
+pub fn probe_wecom(bot_id: &str, secret: &str) -> Result<WecomConnection, ImProbeError> {
+    let mut missing = Vec::new();
+    if bot_id.trim().is_empty() {
+        missing.push("bot_id");
+    }
+    if secret.trim().is_empty() {
+        missing.push("secret");
+    }
+    if !missing.is_empty() {
+        return Err(ImProbeError::Auth {
+            platform: "wecom",
+            detail: format!(
+                "offline check: {} must be non-empty (no values are echoed)",
+                missing.join(", ")
+            ),
+        });
+    }
+    Ok(WecomConnection {
+        server_verified: false,
+    })
 }
 
 /// Percent-encode a ticket for a query string.
@@ -318,5 +457,71 @@ mod tests {
             !host.contains("SECRET-TICKET"),
             "ticket leaked via host: {host}"
         );
+    }
+
+    #[test]
+    fn feishu_token_response_accepts_only_code_zero() {
+        let conn = parse_feishu_token_response(
+            r#"{"code":0,"msg":"success","tenant_access_token":"t-abc"}"#,
+        )
+        .unwrap();
+        assert_eq!(conn.host, FEISHU_TOKEN_HOST);
+        assert!(!FEISHU_TOKEN_URL.is_empty());
+
+        let err = parse_feishu_token_response(r#"{"code":10021,"msg":"denied"}"#).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ImProbeError::Auth {
+                    platform: "feishu",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+        assert!(matches!(
+            parse_feishu_token_response("not json").unwrap_err(),
+            ImProbeError::Protocol(_)
+        ));
+        assert!(matches!(
+            parse_feishu_token_response(r#"{"msg":"no code field"}"#).unwrap_err(),
+            ImProbeError::Protocol(_)
+        ));
+    }
+
+    #[test]
+    fn feishu_error_text_never_echoes_credentials() {
+        let app_id = "cli_appid_value";
+        let secret = "SUPER-SECRET-VALUE";
+        // Simulate a body that reflects what we sent (hostile proxy).
+        let body = format!(r#"{{"code":999,"msg":"denied for {app_id}/{secret}"}}"#);
+        let err = parse_feishu_token_response(&body).unwrap_err();
+        let rendered = err.to_string();
+        assert!(!rendered.contains(app_id), "app id leaked: {rendered}");
+        assert!(!rendered.contains(secret), "secret leaked: {rendered}");
+        assert!(rendered.contains("feishu"));
+    }
+
+    #[test]
+    fn wecom_offline_check_is_fail_loud_and_never_claims_server_verification() {
+        let ok = probe_wecom("bot-id", "bot-secret").unwrap();
+        assert!(
+            !ok.server_verified,
+            "offline check must never claim server verification"
+        );
+        let err = probe_wecom("", "  ").unwrap_err();
+        let rendered = err.to_string();
+        assert!(
+            matches!(
+                err,
+                ImProbeError::Auth {
+                    platform: "wecom",
+                    ..
+                }
+            ),
+            "got {err:?}"
+        );
+        assert!(rendered.contains("bot_id") && rendered.contains("secret"));
+        assert!(!rendered.contains("bot-secret"));
     }
 }

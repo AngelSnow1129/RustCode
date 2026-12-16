@@ -2502,11 +2502,18 @@ pub enum Msg<'a> {
         position: usize,
         platform: &'a str,
     },
-    /// IM channel test: the connectivity probe succeeded. `endpoint_host` is
-    /// the host of the issued WebSocket endpoint (never the ticket itself).
+    /// IM channel test: a server-side check succeeded. `endpoint_host` is the
+    /// host the probe reached (WebSocket gateway or Feishu token endpoint),
+    /// never a ticket/token or an expanded credential.
     DaemonImTestOk {
         platform: &'a str,
         endpoint_host: &'a str,
+    },
+    /// IM channel test: the platform has no public server-side verification
+    /// endpoint (WeCom), so only an offline configuration check ran. The
+    /// message must state that no server connectivity was verified.
+    DaemonImTestOkOffline {
+        platform: &'a str,
     },
     /// IM channel test: the probe failed. `error` is the raw probe diagnostic,
     /// passed through verbatim (secrets never appear in it).

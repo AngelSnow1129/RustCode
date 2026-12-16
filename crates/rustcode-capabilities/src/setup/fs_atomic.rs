@@ -1,11 +1,20 @@
 //! Cross-platform atomic file write: tempfile in same dir -> fsync -> persist
 //! -> parent dir fsync. POSIX durability + Windows MoveFileEx semantics.
+//!
+//! Kept as a thin wrapper around the shared mode/ACL helper in `crate::fs`
+//! so the Windows owner-only DACL logic cannot fork again.
 
 use anyhow::{Context, Result};
 #[cfg(not(windows))]
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
+
+// `crate::fs` is gated behind `plugin`/`mcp`. Every in-tree consumer that
+// enables `setup` enables both, but gate the import so a lean `--features
+// setup` build still compiles.
+#[cfg(any(feature = "plugin", feature = "mcp"))]
+use crate::fs::apply_file_mode;
 
 /// Atomically write `content` to `path`. Uses a temp file in the **same parent
 /// directory** (avoids EXDEV on iCloud/Dropbox symlinks), fsyncs the file
@@ -16,8 +25,8 @@ use std::path::Path;
 /// atomic even when the target exists.
 ///
 /// `mode` is the Unix file mode. Use `0o644` for normal config files and
-/// `0o600` for secrets (tokens, OAuth credentials). Ignored on Windows
-/// for now; ACL handling is a P8 follow-up.
+/// `0o600` for secrets (tokens, OAuth credentials); owner-only modes are
+/// enforced via a Windows DACL by the shared helper in `crate::fs`.
 pub fn atomic_write(path: &Path, content: &[u8], mode: u32) -> Result<()> {
     let parent = path.parent().context("atomic_write: path has no parent")?;
     std::fs::create_dir_all(parent)
@@ -31,20 +40,36 @@ pub fn atomic_write(path: &Path, content: &[u8], mode: u32) -> Result<()> {
         .sync_all()
         .with_context(|| format!("atomic_write: fsync({})", tmp.path().display()))?;
 
-    #[cfg(unix)]
+    #[cfg(any(feature = "plugin", feature = "mcp"))]
+    apply_file_mode(tmp.as_file(), path, mode)?;
+
+    #[cfg(not(any(feature = "plugin", feature = "mcp")))]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(mode))
-            .with_context(|| format!("atomic_write: chmod({:o})", mode))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = mode;
-        // TODO(P8-v2): Windows ACL for mode 0o600 files (mcp.json with tokens).
-        // Use `windows-acl` crate or `icacls` command to restrict to owner-only.
-        // Currently Windows files inherit parent directory ACL, which is acceptable
-        // for most dev environments but not for shared/enterprise machines.
-        // Tracked in spec Section 5 / "Windows ACL" follow-up.
+        // `crate::fs` is absent in a setup-only build. No in-tree setup caller
+        // writes owner-only files (all use 0o644), so keep Unix chmod here and
+        // fail loudly instead of silently inheriting a weak ACL on Windows.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(mode))
+                .with_context(|| format!("atomic_write: chmod({:o})", mode))?;
+        }
+        #[cfg(windows)]
+        if mode & 0o077 == 0 {
+            anyhow::bail!(
+                "atomic_write: owner-only mode {:#o} for {} needs the `mcp` or `plugin` feature",
+                mode,
+                path.display()
+            );
+        }
+        #[cfg(not(any(unix, windows)))]
+        if mode & 0o077 == 0 {
+            anyhow::bail!(
+                "atomic_write: owner-only mode {:#o} for {} is unsupported on this target",
+                mode,
+                path.display()
+            );
+        }
     }
 
     tmp.persist(path)

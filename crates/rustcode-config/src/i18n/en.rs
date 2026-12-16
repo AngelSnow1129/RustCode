@@ -1713,14 +1713,17 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
             )
             .into(),
         Msg::DaemonImTestOk { platform, endpoint_host } =>
+            format!("IM channel test passed for `{platform}` (endpoint host `{endpoint_host}`)")
+                .into(),
+        Msg::DaemonImTestOkOffline { platform } =>
             format!(
-                "IM channel test succeeded for `{platform}`; the gateway issued a connection endpoint at `{endpoint_host}`"
+                "IM channel `{platform}` passed an offline configuration check: credentials are present, but no server-side connectivity was verified (this platform has no public verification endpoint)"
             )
             .into(),
         Msg::DaemonImTestFailed { platform, error } =>
             format!("IM channel test failed for `{platform}`: {error}").into(),
         Msg::DaemonImTestUnsupported { platform } =>
-            format!("connectivity test is not implemented for `{platform}` yet (only `dingtalk`)").into(),
+            format!("connectivity test is not implemented for `{platform}`").into(),
         Msg::ImAdminCredentialEmpty { field } =>
             format!(
                 "credential `{field}` is empty; pass an environment-variable reference like $DINGTALK_CLIENT_SECRET"
@@ -1790,7 +1793,7 @@ Msg::CmdDescBackground => "Run a one-shot task in an isolated background context
         Msg::ImAdminCheckFailed { position, error } =>
             format!("IM channel #{position} check failed: {error}").into(),
         Msg::ImAdminCheckUnsupported { platform } =>
-            format!("connectivity check is not implemented for `{platform}` yet (only `dingtalk`)").into(),
+            format!("connectivity check is not implemented for `{platform}`").into(),
         Msg::ImAdminNotFound { platform } =>
             format!("no IM channel found for platform `{platform}`; run `rustcode im list`").into(),
         Msg::ImAdminRemoved { platform, project } =>
