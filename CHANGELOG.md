@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+### 网页调度只读面板（2026-12-16，WebUI 调度面补齐）
+
+> 补接上一批留下的 UI 面板缺口。交接件见 `.codebuddy/artifacts/2026-12-16-webui-schedule-dialog/`。G4 R1 发现展开竞态 major，令牌守卫修复后 R2 approve。
+
+#### 1. 行为变化
+
+| 项 | 变更 | 效果 |
+|---|---|---|
+| WebUI 设置菜单 | 新增「定时任务」入口（时钟图标）+ 只读弹窗 | 用户可在 WebUI 查看任务列表、展开查看最近运行台账；写操作仍归 CLI/TUI |
+| i18n | zh/en 各 9 组 `settings.schedule.*` + `menuSchedule` | 双语面板文案 |
+
+#### 2. 风险 / 验证
+
+- 竞态防护：`useRef` 自增令牌 + `useEffect` cleanup，快速切换/收起任务时丢弃旧请求结果。
+- `npm run typecheck` 通过；`npm test` 290/291（唯一失败为 HEAD 既有 baseline `api.test.ts:155`）。
+- 未验证：无真实 daemon 端到端冒烟（组件层按惯例无单测）；建议上线前实测列表/展开/错误态。
 ### CI 死配置清理 + WebUI 调度 API 接入（2026-12-16，并行交付）
 
 > 两项由 2 个 code-implementer 子代理并行实现、主会话统一验证与 G4（均 approve）。交接件见 `.codebuddy/artifacts/2026-12-16-ci-cleanup-and-webui-schedule/`。

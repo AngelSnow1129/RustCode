@@ -315,6 +315,16 @@ function BellGlyph() {
   );
 }
 
+/** Scheduled-tasks glyph: a clock face, matching the Bell/Model icon scale. */
+function ScheduleGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.2" />
+      <path d="M8 4.6V8l2.4 1.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
 // IM 渠道入口：聊天气泡 + 一个小节点，与 Bell/Model 同尺寸风格。
 function ImGlyph() {
   return (
@@ -1180,6 +1190,11 @@ export function Sidebar({
         <button class="item-menu-row" onClick={() => chooseSettings('im')}>
           <ImGlyph />
           <span>{t('settings.menuIm')}</span>
+        </button>
+        {/* 定时任务：只读查看任务与运行台账，用弹窗 */}
+        <button class="item-menu-row" onClick={() => chooseSettings('schedule')}>
+          <ScheduleGlyph />
+          <span>{t('settings.menuSchedule')}</span>
         </button>
         {/* 远程访问入口已移到侧栏底部栏（见下方 sidebar-bottom 的 Remote Btn）。 */}
       </div>,

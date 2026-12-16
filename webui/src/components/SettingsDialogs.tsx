@@ -26,6 +26,10 @@ import {
   ImChannelInfo,
   ImChannelInput,
   ImTestResult,
+  listScheduleTasks,
+  listScheduleTaskRuns,
+  ScheduleTask,
+  RunRecord,
 } from '../api';
 import { useSettings, Theme, FontScale } from '../settings';
 import { Lang } from '../i18n';
@@ -1464,6 +1468,100 @@ export function ImChannelsDialog({ onClose }: { onClose: () => void }) {
           onClose={() => setDeleteTarget(null)}
         />
       )}
+    </SettingsModal>
+  );
+}
+
+/**
+ * Scheduled tasks (read-only). Lists the daemon's task registry and lets the
+ * user expand a task to see its recent run ledger. No write controls: the
+ * CLI and TUI own scheduling mutations; this panel is a pure projection of
+ * GET /schedule/tasks and GET /schedule/tasks/:id/runs.
+ */
+export function ScheduleDialog({ onClose }: { onClose: () => void }) {
+  const { t } = useSettings();
+  const [tasks, setTasks] = useState<ScheduleTask[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [runs, setRuns] = useState<RunRecord[] | null>(null);
+  const [runsError, setRunsError] = useState<string | null>(null);
+  // Monotonic token: only the most recent expand request may write `runs`.
+  // Switching tasks quickly otherwise lets a slow A response overwrite B's
+  // ledger (the expanded row would show another task's runs). Every toggle
+  // bumps it, including collapse, so late responses are always discarded.
+  const requestRef = useRef(0);
+
+  const reload = () => {
+    const token = ++requestRef.current;
+    setError(null);
+    setTasks(null);
+    listScheduleTasks()
+      .then((value) => { if (token === requestRef.current) setTasks(value); })
+      .catch((e: Error) => { if (token === requestRef.current) setError(e.message); });
+  };
+  useEffect(() => {
+    let cancelled = false;
+    listScheduleTasks()
+      .then((value) => { if (!cancelled) setTasks(value); })
+      .catch((e: Error) => { if (!cancelled) setError(e.message); });
+    return () => { cancelled = true; requestRef.current++; };
+  }, []);
+
+  const toggle = (id: string) => {
+    const token = ++requestRef.current;
+    if (expanded === id) {
+      setExpanded(null);
+      setRuns(null);
+      setRunsError(null);
+      return;
+    }
+    setExpanded(id);
+    setRuns(null);
+    setRunsError(null);
+    listScheduleTaskRuns(id)
+      .then((value) => { if (token === requestRef.current) setRuns(value); })
+      .catch((e: Error) => { if (token === requestRef.current) setRunsError(e.message); });
+  };
+
+  return (
+    <SettingsModal title={t('settings.menuSchedule')} onClose={onClose}>
+      {error && (
+        <div class="field-group">
+          <span class="modal-label">{t('settings.schedule.error')}: {error}</span>
+          <button class="btn" type="button" onClick={reload}>{t('settings.schedule.retry')}</button>
+        </div>
+      )}
+      {!error && tasks === null && (
+        <div class="field-group"><span class="modal-label">{t('settings.schedule.loading')}</span></div>
+      )}
+      {tasks?.length === 0 && (
+        <div class="field-group"><span class="modal-label">{t('settings.schedule.empty')}</span></div>
+      )}
+      {tasks?.map((task) => (
+        <div class="field-group" key={task.id}>
+          <button class="btn" type="button" style="width:100%; text-align:left" onClick={() => toggle(task.id)}>
+            <div>{task.title}{task.enabled ? '' : ` · ${t('settings.schedule.disabled')}`}</div>
+            <div style="opacity:0.7; font-size:0.85em">
+              {task.schedule?.kind ?? ''}
+              {task.last_status ? ` · ${t('settings.schedule.lastRun')}: ${task.last_status}` : ''}
+            </div>
+          </button>
+          {expanded === task.id && (
+            <div style="padding-left:12px">
+              <span class="modal-label">{t('settings.schedule.runs')}</span>
+              {runsError && <div>{t('settings.schedule.runsError')}: {runsError}</div>}
+              {runs === null && !runsError && <div>{t('settings.schedule.loading')}</div>}
+              {runs?.length === 0 && <div>{t('settings.schedule.noRuns')}</div>}
+              {runs?.map((run) => (
+                <div key={run.run_id} style="font-size:0.9em; padding:4px 0">
+                  {run.status} · {run.trigger} · {new Date(run.started_at * 1000).toLocaleString()}
+                  {run.summary ? ` · ${run.summary}` : ''}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
     </SettingsModal>
   );
 }

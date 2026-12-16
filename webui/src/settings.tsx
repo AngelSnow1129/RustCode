@@ -29,7 +29,8 @@ export type SettingsSection =
   | 'model'
   | 'remote'
   | 'notifications'
-  | 'im';
+  | 'im'
+  | 'schedule';
 
 interface SettingsCtx {
   theme: Theme;
