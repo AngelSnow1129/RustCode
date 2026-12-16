@@ -100,6 +100,23 @@
 - `cargo test -j1 -p rustcode --lib feishu` 17/17；`im::` 全量 92/92；clippy/fmt 干净；G4 R1 blocker（reply 假成功）返工修复后 R2 approve。
 - 纯增量：删 feishu.rs + 还原 3 处接线即完全回滚，无配置结构/持久化变更。
 
+### project sessions 簇移植：计数可见性统一 + `/cd` 会话复用（2026-12-15）
+
+> 上游 `6e48ad734d` project sessions 簇逐 hunk 逻辑移植（命名 `atomcode-X` → `rustcode-X`）。设计冻结与 hunk 裁决见 `.codebuddy/artifacts/2026-12-15-project-sessions-port/01-design.md`；不新建 `CHANGELOG.en.md`（本地不存在）。
+
+#### 1. 行为变化
+
+| 项 | 变更 | 用户/调用方可感知效果 |
+|---|---|---|
+| `rustcode-daemon/src/lib.rs`（T1） | 新增 `visible_catalog_entries` / `projects_from_catalog`，`GET /projects` 与会话展开列表共用同一可见性过滤与 fork lineage 折叠 | 空会话不再计入项目会话数、fork lineage 只计一次；项目计数与展开列表条数一致（JSON 形状不变，仅计数结果修正） |
+| `rustcode-daemon/src/lib.rs` + webui（T2/T3） | `POST /cd` 响应加性新增可选 `session_id`（`skip_serializing_if`）；`CwdPicker.onPick` 透传该 id，`handlePickCwd` 有 id 时复用 runtime 已打开会话、不再新建 | 切换目录不再重复创建空会话记录；无 id（独立服务或失败路径）仍走原有新建路径，旧客户端/旧服务端双向兼容 |
+
+#### 2. 风险 / 回滚
+
+- 加性兼容：`session_id` 为可选 wire 字段，`GET /projects` / `GET /sessions*` JSON 形状不变；项目计数变化属期望的行为修正，非数据迁移。
+- 性能：`projects_from_catalog` 对空会话逐条做 inflight-snapshot 检查，目录很大时扫描成本上升，沿用既有 `SESSION_CATALOG_IO` 信号量与 scan 缓存。
+- 回滚：逐 hunk 逆向删除（helper + 计数单测、`session_id` 字段、webui 三文件改动）即可；无磁盘格式/持久化变更，不需要数据回滚。
+
 ### WebUI /schedule 只读路由（G13 剩余子项，2026-12-16，用户可见后端 API）
 
 > 补上 G13 的最后一块：WebUI 侧此前无任何调度入口（CLI /schedule 全功能、TUI /schedule 读写均已落地）。daemon protected Router 新增两条只读 GET。完整交接件见 `.codebuddy/artifacts/2026-10-18-webui-schedule-readonly/`，验证证据见其 `05-test-report.md`（G5 verdict=proceed）。代码随并发批量提交 `fa1c61153` 入库。

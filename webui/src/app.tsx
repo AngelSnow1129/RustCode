@@ -296,15 +296,23 @@ export function App() {
     setSidebarOpen(false);
   }
 
-  // 切换工作目录：侧栏按新目录过滤会话，并在该目录下新建一个会话（落地、侧栏可见）。
+  // 切换工作目录：侧栏按新目录过滤会话。
   // 也是「切换项目」下拉选中另一个项目时的入口（真正切进去，而非只浏览）。
-  function handlePickCwd(path: string) {
+  // daemon 已绑定 runtime 时会回传已打开/复用的会话 id：直接复用，不再新建空会话；
+  // 未绑定（独立服务路径）或无 id 时沿用 openNewSession 创建。
+  function handlePickCwd(path: string, openedSessionId?: string) {
     setSidebarOpen(false);
     setCwd(path);
-    // We don't know the new dir's bucket hash until the daemon creates a session
-    // there; clear it so the sidebar falls back to filtering by `cwd` in the
-    // meantime, then openNewSession's response re-pins projectHash.
-    setProjectHash('');
+    // 同目录 /cd 复用当前会话时保留物理 bucket（sessionId effect 会用元数据回填）；
+    // 只有切到新会话/新目录时才清空，让侧栏先按 cwd 过滤。
+    if (!openedSessionId || openedSessionId !== sessionId) setProjectHash('');
+    if (openedSessionId) {
+      setOptimisticSession(null);
+      setActiveSession((current) => (current?.id === openedSessionId ? current : null));
+      setSessionId(openedSessionId);
+      setSessionListVersion((v) => v + 1);
+      return;
+    }
     openNewSession(path || undefined);
   }
 

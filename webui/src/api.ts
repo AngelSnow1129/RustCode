@@ -1101,6 +1101,7 @@ export async function openWorkspaceFile(path: string, sessionId?: string): Promi
 // --- Change working directory ---
 
 export interface CdResponse {
+  session_id?: string;
   success: boolean;
   message: string;
   current_dir: string;
@@ -1343,8 +1344,8 @@ export async function postLiveSwitchSession(
     ok: body.ok === true,
     activeTurn: body.active_turn === true,
     error: body.error,
-    sessionId: body.session_id,
-    forkedFrom: body.forked_from,
+    ...(body.session_id !== undefined ? { sessionId: body.session_id } : {}),
+    ...(body.forked_from !== undefined ? { forkedFrom: body.forked_from } : {}),
   };
 }
 
