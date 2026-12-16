@@ -1360,9 +1360,20 @@ fn is_system_temp_dir(path: &std::path::Path) -> bool {
 
 /// List all projects (scans sessions directory)
 fn list_projects() -> std::io::Result<Vec<ProjectInfo>> {
-    let scan = catalog_scan_in_root(&NativeSessionManager::sessions_root())?;
+    let root = NativeSessionManager::sessions_root();
+    let scan = catalog_scan_in_root(&root)?;
+    let active = active_catalog_location(&scan.entries);
+    Ok(projects_from_catalog(&root, scan.entries, active.as_ref()))
+}
+
+fn projects_from_catalog(
+    root: &std::path::Path,
+    entries: Vec<rustcode_capabilities::session::CatalogEntry>,
+    active: Option<&rustcode_capabilities::session::CatalogLocation>,
+) -> Vec<ProjectInfo> {
+    let entries = visible_catalog_entries(root, entries, active);
     let mut by_project = std::collections::BTreeMap::<String, ProjectInfo>::new();
-    for entry in scan.entries {
+    for entry in entries {
         if is_system_temp_dir(&entry.working_dir) {
             continue;
         }
@@ -1389,7 +1400,7 @@ fn list_projects() -> std::io::Result<Vec<ProjectInfo>> {
     }
     let mut projects: Vec<_> = by_project.into_values().collect();
     projects.sort_by_key(|a| std::cmp::Reverse(a.last_updated));
-    Ok(projects)
+    projects
 }
 
 /// Session metadata with project hash for cross-project listing
@@ -1518,6 +1529,17 @@ fn catalog_entry_is_visible(
         .has_valid_inflight_snapshot(&entry.id)
 }
 
+/// Every list and its project count use the same visibility and fork identity.
+fn visible_catalog_entries(
+    root: &std::path::Path,
+    mut entries: Vec<rustcode_capabilities::session::CatalogEntry>,
+    active: Option<&rustcode_capabilities::session::CatalogLocation>,
+) -> Vec<rustcode_capabilities::session::CatalogEntry> {
+    entries.retain(|entry| catalog_entry_is_visible(root, entry, active));
+    NativeSessionManager::collapse_fork_lineages(&mut entries);
+    entries
+}
+
 static SESSION_CATALOG_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 /// Run bulk catalog scans off the async runtime and serialize them so queued
@@ -1555,15 +1577,12 @@ fn list_sessions_in_root(
     project_hash: &str,
     active: Option<&rustcode_capabilities::session::CatalogLocation>,
 ) -> std::io::Result<Vec<SessionSummary>> {
-    let mut entries: Vec<_> = catalog_scan_in_root(sessions_root)?
+    let entries: Vec<_> = catalog_scan_in_root(sessions_root)?
         .entries
         .into_iter()
-        .filter(|entry| {
-            entry.project_bucket == project_hash
-                && catalog_entry_is_visible(sessions_root, entry, active)
-        })
+        .filter(|entry| entry.project_bucket == project_hash)
         .collect();
-    NativeSessionManager::collapse_fork_lineages(&mut entries);
+    let mut entries = visible_catalog_entries(sessions_root, entries, active);
     crate::legacy_convert::repair_catalog_names_for_display_in_root(sessions_root, &mut entries);
     Ok(entries
         .iter()
@@ -1582,12 +1601,11 @@ fn list_all_sessions_in_root(
     sessions_root: &std::path::Path,
     active: Option<&rustcode_capabilities::session::CatalogLocation>,
 ) -> std::io::Result<Vec<SessionMetaWithProject>> {
-    let mut entries: Vec<_> = catalog_scan_in_root(sessions_root)?
-        .entries
-        .into_iter()
-        .filter(|entry| catalog_entry_is_visible(sessions_root, entry, active))
-        .collect();
-    NativeSessionManager::collapse_fork_lineages(&mut entries);
+    let mut entries = visible_catalog_entries(
+        sessions_root,
+        catalog_scan_in_root(sessions_root)?.entries,
+        active,
+    );
     // Bound snapshot hydration to the same newest-50 surface the API returns.
     entries.truncate(50);
     crate::legacy_convert::repair_catalog_names_for_display_in_root(sessions_root, &mut entries);
@@ -9340,6 +9358,63 @@ mod tests {
         let sessions = list_sessions_in_root(tmp.path(), project_bucket, Some(&active)).unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, "active-empty");
+    }
+
+    #[test]
+    fn project_counts_match_visible_sessions_with_empty_and_fork_records() {
+        use rustcode_capabilities::session::{
+            CatalogLocation, ForkInfo, SessionManager, SessionMeta, StorageOwner,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bucket = "0123456789abcdef";
+        let manager = SessionManager::with_root(tmp.path().join(bucket));
+        for (id, messages, fork) in [
+            ("unused-empty", 0, false),
+            ("active-empty", 0, false),
+            ("conversation", 1, false),
+            ("fork", 1, true),
+        ] {
+            let mut meta = SessionMeta::new(id, "/project", 1);
+            meta.owner = StorageOwner::Native;
+            meta.message_count = messages;
+            if fork {
+                meta.updated_at = 2;
+                meta.fork_info = Some(ForkInfo {
+                    root_id: "conversation".into(),
+                    parent_id: "conversation".into(),
+                    forked_at_ms: 2,
+                    base_message_count: 1,
+                    base_turn_count: 0,
+                });
+            }
+            manager.write_meta(&meta).unwrap();
+        }
+        let active = CatalogLocation {
+            id: "active-empty".into(),
+            project_bucket: bucket.into(),
+        };
+        for (active, expected) in [(Some(&active), 2), (None, 1)] {
+            let projects = projects_from_catalog(
+                tmp.path(),
+                catalog_scan_in_root(tmp.path()).unwrap().entries,
+                active,
+            );
+            let sessions = list_sessions_in_root(tmp.path(), bucket, active).unwrap();
+            assert_eq!(projects.len(), 1);
+            assert_eq!(projects[0].session_count, expected);
+            assert_eq!(projects[0].session_count, sessions.len());
+        }
+        let empty_bucket = "fedcba9876543210";
+        SessionManager::with_root(tmp.path().join(empty_bucket))
+            .write_meta(&SessionMeta::new("empty", "/empty-project", 1))
+            .unwrap();
+        let projects = projects_from_catalog(
+            tmp.path(),
+            catalog_scan_in_root(tmp.path()).unwrap().entries,
+            None,
+        );
+        assert!(projects.iter().all(|project| project.hash != empty_bucket));
     }
 
     #[test]
