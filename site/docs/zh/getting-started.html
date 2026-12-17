@@ -80,7 +80,7 @@
 
       <h2 id="系统要求">系统要求</h2>
       <ul>
-        <li><strong>操作系统</strong>:macOS (Apple Silicon 或 Intel)、Linux、Windows、HarmonyOS PC</li>
+        <li><strong>操作系统</strong>:macOS (Apple Silicon 或 Intel)、Linux、Windows、HarmonyOS PC、Android（Termux，64 位）</li>
         <li><strong>Rust 工具链</strong>:1.75+(仅在从源码构建时需要)</li>
         <li><strong>LLM 模型</strong>:任一支持的 provider 的 API Key,或一个 AtomGit 账号(用于 OAuth 登录)</li>
       </ul>
@@ -94,6 +94,12 @@
       <p>在 Windows PowerShell 中执行:</p>
       <pre><code>irm https://raw.gitcode.com/SecLab/RustCode/raw/main/scripts/install.ps1 | iex</code></pre>
       <p>脚本会自动下载 Windows x64 预编译二进制,并完成 <code>PATH</code> 配置,新开终端即可使用 <code>rustcode</code> 命令。</p>
+
+      <h3 id="android-termux">Android（Termux，64 位）</h3>
+      <p>Termux 中 <code>uname -m</code> 为 <code>aarch64</code>,安装器会选用静态链接的 <code>linux-arm64</code> 二进制(不依赖 glibc,可直接在 Termux 运行):</p>
+      <pre><code>pkg install -y curl &amp;&amp; curl -fsSL https://gitcode.com/api/v5/repos/SecLab/RustCode/raw/scripts/install.sh?ref=dev | sh
+source ~/.bashrc</code></pre>
+      <p>二进制默认安装到 <code>~/.local/bin/rustcode</code>,并自动写入 <code>~/.bashrc</code>。仅支持 64 位设备;32 位 ARM(<code>armv7l</code>)没有预编译产物,安装器会给出明确报错。</p>
 
       <h3 id="方式-2通过-npm">方式 2:通过 npm</h3>
       <p>已安装 Node.js 18+ 时,可以直接走 npm 全局安装:</p>
@@ -111,6 +117,18 @@ cd rustcode
 cargo build --release
 cp target/release/rustcode ~/.local/bin/</code></pre>
       <p>Release 构建编译时间较长,但生成的二进制体积小、运行速度快。开发调试时用 <code>cargo build</code> 即可。</p>
+
+      <h3 id="手动下载到指定目录">手动下载到指定目录(含 Termux / 离线环境)</h3>
+      <p>从 <a href="https://gitcode.com/SecLab/RustCode/releases">Release 页面</a> 下载匹配资产(Termux 选 <code>linux-arm64</code>),放到自定义目录后设置 <code>PATH</code>:</p>
+      <pre><code>mkdir -p "$HOME/.local/bin"
+mv "$HOME/Download/rustcode-v6.2.3-linux-arm64" "$HOME/.local/bin/rustcode"   # 按实际文件名替换
+chmod +x "$HOME/.local/bin/rustcode"
+export PATH="$HOME/.local/bin:$PATH"
+printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' &gt;&gt; "$HOME/.bashrc"</code></pre>
+      <p>Termux 若从手机存储复制,先执行 <code>termux-setup-storage</code>,源目录为 <code>~/storage/downloads/</code>。zsh 用户把 <code>.bashrc</code> 换成 <code>.zshrc</code>。第一行 <code>export</code> 立即生效,第二行永久生效。最后用 <code>rustcode --version</code> 验证,<code>rustcode</code> 启动 TUI。</p>
+      <p>也可让安装器一步完成「复制到指定目录 + 写入 PATH + 冒烟测试」,全程不联网:</p>
+      <pre><code>sh install.sh --file "$HOME/Download/rustcode-v6.2.3-linux-arm64" --prefix "$HOME/.local/bin"</code></pre>
+      <p>设备若连 curl / wget 都没有,先复制执行 <code>pkg install -y curl</code>(Termux)或 <code>sudo apt-get update &amp;&amp; sudo apt-get install -y curl</code>(Debian/Ubuntu),再重跑一键命令;完全离线时直接用上面的 <code>--file</code> 方式。</p>
 
       <h2 id="验证安装">验证安装</h2>
       <pre><code>rustcode --version</code></pre>

@@ -80,7 +80,7 @@
 
       <h2 id="requirements">Requirements</h2>
       <ul>
-        <li><strong>OS</strong>: macOS (Apple Silicon or Intel), Linux, Windows, or HarmonyOS PC</li>
+        <li><strong>OS</strong>: macOS (Apple Silicon or Intel), Linux, Windows, HarmonyOS PC, or Android (Termux, 64-bit)</li>
         <li><strong>Rust toolchain</strong>: 1.75+ (only required when building from source)</li>
         <li><strong>LLM</strong>: an API key for any supported provider, or an AtomGit account (for OAuth login)</li>
       </ul>
@@ -94,6 +94,12 @@
       <p>On Windows PowerShell:</p>
       <pre><code>irm https://raw.gitcode.com/SecLab/RustCode/raw/main/scripts/install.ps1 | iex</code></pre>
       <p>It downloads the Windows x64 prebuilt binary and updates <code>PATH</code>; open a fresh terminal to use the <code>rustcode</code> command.</p>
+
+      <h3 id="android-termux">Android (Termux, 64-bit)</h3>
+      <p>In Termux <code>uname -m</code> is <code>aarch64</code>; the installer selects the statically linked <code>linux-arm64</code> asset (no glibc needed, so it runs directly in Termux):</p>
+      <pre><code>pkg install -y curl &amp;&amp; curl -fsSL https://gitcode.com/api/v5/repos/SecLab/RustCode/raw/scripts/install.sh?ref=dev | sh
+source ~/.bashrc</code></pre>
+      <p>The binary is installed to <code>~/.local/bin/rustcode</code> and added to <code>~/.bashrc</code> automatically. Only 64-bit devices are supported; 32-bit ARM (<code>armv7l</code>) has no prebuilt asset and is rejected with an explicit error.</p>
 
       <h3 id="option-2-install-using-npm">Option 2: install using npm</h3>
       <p>If you already have Node.js 18+ installed, install globally with npm:</p>
@@ -111,6 +117,18 @@ cd rustcode
 cargo build --release
 cp target/release/rustcode ~/.local/bin/</code></pre>
       <p>Release builds take longer to compile but produce a small, fast binary. For day-to-day development a plain <code>cargo build</code> is fine.</p>
+
+      <h3 id="manual-download-to-a-custom-directory">Manual download to a custom directory (including Termux / offline)</h3>
+      <p>Download the matching asset from the <a href="https://gitcode.com/SecLab/RustCode/releases">Release page</a> (choose <code>linux-arm64</code> for Termux), put it in a directory of your choice, then set <code>PATH</code>:</p>
+      <pre><code>mkdir -p "$HOME/.local/bin"
+mv "$HOME/Download/rustcode-v6.2.3-linux-arm64" "$HOME/.local/bin/rustcode"   # replace with your filename
+chmod +x "$HOME/.local/bin/rustcode"
+export PATH="$HOME/.local/bin:$PATH"
+printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' &gt;&gt; "$HOME/.bashrc"</code></pre>
+      <p>If you copied from phone storage in Termux, run <code>termux-setup-storage</code> once first; the source directory is <code>~/storage/downloads/</code>. zsh users should replace <code>.bashrc</code> with <code>.zshrc</code>. The first <code>export</code> applies immediately, the second persists it. Verify with <code>rustcode --version</code> and launch the TUI with <code>rustcode</code>.</p>
+      <p>The installer can also do the copy, PATH edit, and smoke test in one step, with no network access:</p>
+      <pre><code>sh install.sh --file "$HOME/Download/rustcode-v6.2.3-linux-arm64" --prefix "$HOME/.local/bin"</code></pre>
+      <p>On hosts with neither curl nor wget, copy-paste <code>pkg install -y curl</code> (Termux) or <code>sudo apt-get update &amp;&amp; sudo apt-get install -y curl</code> (Debian/Ubuntu) first, then re-run the one-click command; fully offline hosts should use <code>--file</code> directly.</p>
 
       <h2 id="verify-the-install">Verify the install</h2>
       <pre><code>rustcode --version</code></pre>

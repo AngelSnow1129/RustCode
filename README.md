@@ -223,8 +223,78 @@ Windows（PowerShell）：
 irm https://gitcode.com/api/v5/repos/SecLab/RustCode/raw/scripts/install.ps1?ref=dev | iex
 ```
 
-脚本自动检测系统与架构，下载最新版预编译二进制并写入 `PATH`。
-也可从 [Release 页面](https://gitcode.com/SecLab/RustCode/releases) 手动下载。
+脚本自动检测系统与架构，下载最新版预编译二进制并写入 `PATH`。下方命令均可整行
+复制粘贴执行；若设备连 `curl` / `wget` 都没有，见「无 curl / wget 的环境」。
+
+#### Android / Termux（64 位）
+
+Termux 中 `uname -m` 为 `aarch64`，安装器会选用静态链接的 `linux-arm64` 资产
+（不依赖 glibc，可直接在 Termux 运行）：
+
+```bash
+pkg install -y curl && curl -fsSL https://gitcode.com/api/v5/repos/SecLab/RustCode/raw/scripts/install.sh?ref=dev | sh
+```
+
+二进制默认安装到 `~/.local/bin/rustcode`，并自动写入 `~/.bashrc`。执行
+`source ~/.bashrc` 或重开会话后即可使用。仅支持 64 位设备；32 位 ARM
+（`armv7l`）没有预编译产物，安装器会给出明确报错。
+
+#### 手动下载到指定目录（含 Termux / 离线环境）
+
+1. 从 [Release 页面](https://gitcode.com/SecLab/RustCode/releases) 下载匹配资产：
+   安卓/Termux 64 位选 `rustcode-<tag>-linux-arm64`（`<tag>` 如 `v6.2.3`）。
+   Termux 若文件在手机存储，先执行一次 `termux-setup-storage`，再从
+   `~/storage/downloads/` 读取。
+2. 放到自定义目录、重命名并赋予执行权限（路径按实际下载位置替换）：
+
+   ```bash
+   mkdir -p "$HOME/.local/bin"
+   mv "$HOME/Download/rustcode-v6.2.3-linux-arm64" "$HOME/.local/bin/rustcode"
+   chmod +x "$HOME/.local/bin/rustcode"
+   ```
+
+3. 把该目录加入 `PATH`（第一行立即生效，第二行永久生效；zsh 用 `~/.zshrc`）：
+
+   ```bash
+   export PATH="$HOME/.local/bin:$PATH"
+   printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
+   ```
+
+4. 验证与使用：
+
+   ```bash
+   rustcode --version
+   rustcode --help
+   rustcode          # 启动交互式 TUI
+   ```
+
+也可以让安装器一步完成「复制到指定目录 + 写入 `PATH` + 冒烟测试」，全程不联网：
+
+```bash
+sh install.sh --file "$HOME/Download/rustcode-v6.2.3-linux-arm64" --prefix "$HOME/.local/bin"
+```
+
+若手上没有 `install.sh`，用管道把脚本读进来即可（同样不需要联网下载二进制）：
+
+```bash
+curl -fsSL https://gitcode.com/api/v5/repos/SecLab/RustCode/raw/scripts/install.sh?ref=dev \
+  | sh -s -- --file "$HOME/Download/rustcode-v6.2.3-linux-arm64" --prefix "$HOME/.local/bin"
+```
+
+#### 无 curl / wget 的环境
+
+安装器会尝试通过 `pkg`（Termux）、`apt-get`、`apk`、`dnf` / `yum` 自动安装
+`curl`；也可先手动执行下面对应的命令，再重跑上面的安装命令：
+
+```bash
+pkg install -y curl                                    # Termux
+sudo apt-get update && sudo apt-get install -y curl    # Debian / Ubuntu
+apk add --no-cache curl                                # Alpine
+sudo dnf install -y curl                               # RHEL / Fedora
+```
+
+完全离线时可先把二进制和 `install.sh` 一起拷到设备，再用 `--file` 方式安装；
+`RUSTCODE_BOOTSTRAP_TOOL=0` 可关闭安装器的「自动安装下载工具」行为。
 
 环境变量覆盖项（可选，脚本已内置 GitCode 默认值）：
 
@@ -236,6 +306,8 @@ irm https://gitcode.com/api/v5/repos/SecLab/RustCode/raw/scripts/install.ps1?ref
   `install.sh`;默认 4,设为 1 退回严格串行回退)
 - `RUSTCODE_DOWNLOAD_TIMEOUT` —— 单次下载尝试的硬超时秒数(仅 Unix 安装器
   `install.sh`;默认 300,避免单个停滞的源拖住整波)
+- `RUSTCODE_BOOTSTRAP_TOOL` —— 设为 `0` 时关闭「无 curl/wget 时自动装 curl」
+  （离线环境配合 `--file` 使用）
 
 安装器还支持在安装成功后注入一个自定义 BYO provider（对应 `config.toml` 的
 `[providers.<name>]`、`type = "openai-compatible"`）——在脚本后追加
@@ -257,7 +329,7 @@ PowerShell 侧同名参数为 `-Url` / `-Key` / `-Model` / `-Provider`。
 | 资产名后缀 | 目标 Triple | 说明 |
 |---|---|---|
 | `linux-x64` | `x86_64-unknown-linux-musl` | 静态链接,任意 Linux 发行版 |
-| `linux-arm64` | `aarch64-unknown-linux-musl` | 静态链接,ARM 服务器 / 树莓派 |
+| `linux-arm64` | `aarch64-unknown-linux-musl` | 静态链接,ARM 服务器 / 树莓派 / Android Termux（64 位） |
 | `windows-x64.exe` | `x86_64-pc-windows-gnu` | Windows 10 / 11 x64 |
 | `darwin-x64` | `x86_64-apple-darwin` | Intel Mac(GitHub Actions 构建) |
 | `darwin-arm64` | `aarch64-apple-darwin` | Apple Silicon(GitHub Actions 构建) |

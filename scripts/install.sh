@@ -18,6 +18,18 @@
 #                                  (default: 4; set 1 for sequential fallback)
 #   RUSTCODE_DOWNLOAD_TIMEOUT      per-attempt download timeout in seconds
 #                                  (default: 300)
+#   RUSTCODE_BOOTSTRAP_TOOL        set 0 to disable auto-installing curl when
+#                                  neither curl nor wget exists (default: try)
+#
+# Options (after `--`, e.g. `sh install.sh --file ./binary`):
+#   --file <path>      install from a locally downloaded binary, skipping all
+#                      network access (Termux / offline / mirror-only hosts)
+#   --prefix <dir>     same as RUSTCODE_PREFIX
+#   --url/--key/--model/--provider  inject a BYO provider (see below)
+#
+# Termux / Android: `uname -m` is aarch64 on 64-bit devices; the install maps
+# that to the static `linux-arm64` asset, which needs no glibc. 32-bit ARM has
+# no prebuilt asset and is rejected with an actionable message.
 # IMPORTANT: when changing install paths, the PATH-rc edit format, or filenames here,
 # also update scripts/uninstall.sh AND
 # crates/rustcode-cli/src/uninstall/paths.rs. The CI parity test guards
@@ -33,15 +45,18 @@ PROVIDER_NAME=""
 PROVIDER_URL=""
 PROVIDER_KEY=""
 PROVIDER_MODEL=""
+LOCAL_FILE=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --url|--key|--model|--provider)
+        --url|--key|--model|--provider|--file|--prefix)
             [ $# -ge 2 ] || { echo "Error: $1 requires a value" >&2; exit 1; }
             case "$1" in
                 --url)      PROVIDER_URL="$2" ;;
                 --key)      PROVIDER_KEY="$2" ;;
                 --model)    PROVIDER_MODEL="$2" ;;
                 --provider) PROVIDER_NAME="$2" ;;
+                --file)     LOCAL_FILE="$2" ;;
+                --prefix)   RUSTCODE_PREFIX="$2" ;;
             esac
             shift 2
             ;;
@@ -58,6 +73,17 @@ done
 if [ -z "$PROVIDER_MODEL" ] && [ -n "$PROVIDER_URL$PROVIDER_KEY" ]; then
     echo "Error: --model is required when injecting a provider (--url/--key given)." >&2
     exit 1
+fi
+
+# --- Termux / Android detection ---
+# Termux exports PREFIX=/data/data/com.termux/files/usr and usually
+# TERMUX_VERSION. Capture it BEFORE the install-dir block overwrites $PREFIX.
+IS_TERMUX=0
+case "${PREFIX:-}" in
+    *com.termux*) IS_TERMUX=1 ;;
+esac
+if [ -n "${TERMUX_VERSION:-}" ]; then
+    IS_TERMUX=1
 fi
 
 # Release source: defaults to the GitCode repository so `curl | sh` works
@@ -102,6 +128,13 @@ fi
 case "$uname_m" in
     arm64|aarch64) arch="arm64" ;;
     x86_64|amd64)  arch="x64"   ;;
+    armv7l|armv7|armv6l)
+        # Termux still runs on some 32-bit ARM phones; there is no matching
+        # release asset (the matrix only publishes arm64), so fail with a
+        # precise hint instead of a generic "unsupported arch".
+        echo "Error: 32-bit ARM ($uname_m) has no prebuilt binary." >&2
+        echo "       Use a 64-bit device (aarch64 -> linux-arm64) or build from source." >&2
+        exit 1 ;;
     *) echo "Unsupported arch: $uname_m"; exit 1 ;;
 esac
 
@@ -135,6 +168,11 @@ require_home() {
 
 if [ -n "${RUSTCODE_PREFIX:-}" ]; then
     PREFIX="$RUSTCODE_PREFIX"
+elif [ "$IS_TERMUX" = "1" ]; then
+    # Termux has no sudo; keep the binary under $HOME so the documented
+    # ~/.local/bin/rustcode path matches what the installer actually does.
+    require_home '$HOME/.local/bin'
+    PREFIX="$HOME/.local/bin"
 elif [ "$os" = "ohos" ] || [ "$os" = "windows" ]; then
     # Windows shells (MSYS/Git-Bash/Cygwin) have no sudo and a system /usr/local/bin under
     # the MSYS root; install into the user's home instead (always writable, no elevation).
@@ -158,6 +196,20 @@ mkdir -p "$PREFIX"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 DEST="$TMP/rustcode${ext}"
+: "${DOWNLOADED:=0}"
+
+# --file: install a binary the user already downloaded (offline / no curl).
+# Still goes through the same chmod + --version smoke test + PATH setup below.
+if [ -n "$LOCAL_FILE" ]; then
+    if [ ! -f "$LOCAL_FILE" ]; then
+        echo "Error: --file '$LOCAL_FILE' is not a regular file." >&2
+        echo "       Pass the path to the downloaded asset, e.g. --file ./rustcode-v6.2.3-linux-arm64" >&2
+        exit 1
+    fi
+    echo "==> Using local binary: $LOCAL_FILE (skipping download)"
+    cp "$LOCAL_FILE" "$DEST"
+    DOWNLOADED=1
+fi
 
 # Pick download tool: $_fetch streams a URL to stdout (for the API lookup),
 # $_down saves a URL to a file (for the binary). Binary downloads race
@@ -170,23 +222,60 @@ case "$DOWN_TIMEOUT" in ''|*[!0-9]*) DOWN_TIMEOUT=300 ;; esac
 # of them must fail closed here, not with "_down: parameter not set" under `set -u`.
 _fetch=""
 _down=""
-if command -v curl >/dev/null 2>&1; then
-    _fetch="curl -sL --connect-timeout 5 --max-time 10"
-    # --speed-limit/--speed-time: abort when stalled (<1KB/s for 30s) instead of
-    # burning the full --max-time on a hung source occupying a race slot.
-    _down="curl -fsSL --connect-timeout 5 --speed-limit 1024 --speed-time 30 --max-time $DOWN_TIMEOUT -o"
-elif command -v wget >/dev/null 2>&1; then
-    _fetch="wget -qO- --timeout=10 --tries=1"
-    _down="wget -q --timeout=$DOWN_TIMEOUT --read-timeout=30 --tries=1 -O"
-else
-    echo "Error: need curl or wget." >&2
-    exit 1
+set_fetch_tools() {
+    _fetch=""; _down=""
+    if command -v curl >/dev/null 2>&1; then
+        _fetch="curl -sL --connect-timeout 5 --max-time 10"
+        # --speed-limit/--speed-time: abort when stalled (<1KB/s for 30s) instead
+        # of burning the full --max-time on a hung source occupying a race slot.
+        _down="curl -fsSL --connect-timeout 5 --speed-limit 1024 --speed-time 30 --max-time $DOWN_TIMEOUT -o"
+    elif command -v wget >/dev/null 2>&1; then
+        # BusyBox wget (common on minimal/embedded images) rejects GNU-only flags.
+        if wget --help 2>&1 | grep -qi busybox; then
+            _fetch="wget -qO- -T 10"
+            _down="wget -q -T $DOWN_TIMEOUT -O"
+        else
+            _fetch="wget -qO- --timeout=10 --tries=1"
+            _down="wget -q --timeout=$DOWN_TIMEOUT --read-timeout=30 --tries=1 -O"
+        fi
+    fi
+}
+set_fetch_tools
+
+# Minimal images (fresh Termux, alpine bases, slim containers) may ship neither
+# curl nor wget. Bootstrap one from the platform package manager, then re-detect.
+# RUSTCODE_BOOTSTRAP_TOOL=0 opts out (air-gapped hosts should use --file instead).
+if [ "$DOWNLOADED" != "1" ] && [ -z "$_fetch" ] && [ "${RUSTCODE_BOOTSTRAP_TOOL:-1}" = "1" ]; then
+    echo "==> Neither curl nor wget found; trying to install curl"
+    if command -v pkg >/dev/null 2>&1; then
+        pkg install -y curl >/dev/null 2>&1 || :          # Termux
+    elif command -v apt-get >/dev/null 2>&1; then
+        if [ "$(id -u)" -eq 0 ]; then
+            apt-get install -y curl >/dev/null 2>&1 || :
+        elif command -v sudo >/dev/null 2>&1; then
+            sudo apt-get install -y curl >/dev/null 2>&1 || :
+        fi
+    elif command -v apk >/dev/null 2>&1; then
+        apk add --no-cache curl >/dev/null 2>&1 || :
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y curl >/dev/null 2>&1 || :
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y curl >/dev/null 2>&1 || :
+    fi
+    set_fetch_tools
 fi
 
-# Belt-and-braces: reached only if a branch above was added without assigning
-# both helpers. Downloading through an empty command must never happen silently.
-if [ -z "$_fetch" ] || [ -z "$_down" ]; then
-    echo "Error: download tool not configured (curl/wget branch did not set it)." >&2
+# Belt-and-braces: a branch that forgot to set the helpers must fail closed.
+# --file mode needs no downloader, so skip the check there (DOWNLOADED=1).
+if [ "$DOWNLOADED" != "1" ] && { [ -z "$_fetch" ] || [ -z "$_down" ]; }; then
+    echo "Error: need curl or wget, and none could be installed." >&2
+    echo "       Install one with a copy/paste command, then re-run:" >&2
+    echo "         Termux:        pkg install -y curl" >&2
+    echo "         Debian/Ubuntu: sudo apt-get update && sudo apt-get install -y curl" >&2
+    echo "         Alpine:        apk add --no-cache curl" >&2
+    echo "         RHEL/Fedora:   sudo dnf install -y curl" >&2
+    echo "       Or download the binary manually and use --file:" >&2
+    echo "         sh install.sh --file ./rustcode-<tag>-linux-arm64" >&2
     exit 1
 fi
 
@@ -204,6 +293,8 @@ fi
 RELEASE_RAW_BASE="${RUSTCODE_RELEASE_RAW_BASE:-https://gitcode.com/api/v5/repos/SecLab/RustCode/raw}"
 RELEASE_RAW_REF="${RUSTCODE_RELEASE_RAW_REF:-dev}"
 
+# A --file install needs no version/network resolution at all.
+if [ "$DOWNLOADED" != "1" ]; then
 LATEST_VER=""
 PINNED=0
 if [ -n "${RUSTCODE_VERSION:-}" ]; then
@@ -277,6 +368,7 @@ if [ -z "$CANDIDATES" ]; then
 fi
 
 echo "==> Candidate versions: $CANDIDATES"
+fi
 
 # --- FreeBSD: no prebuilt binary exists; build from source instead ---
 # The release matrix publishes only linux-{x64,arm64} and windows-x64, so a
@@ -286,7 +378,7 @@ echo "==> Candidate versions: $CANDIDATES"
 # works); the WebUI is embedded only if Node>=22 is present (built before
 # cargo build). With no Node the binary is CLI-only and `rustcode webui` prints
 # a self-explanatory "not built" message.
-if [ "$os" = "freebsd" ]; then
+if [ "$os" = "freebsd" ] && [ "$DOWNLOADED" != "1" ]; then
     build_freebsd_from_source() {
         VER="${LATEST_VER:-$(echo "$CANDIDATES" | awk '{print $1}')}"
         echo "==> FreeBSD has no prebuilt binary; building '$VER' from source"
@@ -712,3 +804,14 @@ case ":$PATH:" in
         fi
         ;;
 esac
+
+if [ "$IS_TERMUX" = "1" ]; then
+    echo ""
+    echo "Termux / Android notes:"
+    echo "  - 64-bit devices use the static linux-arm64 asset (no glibc needed)."
+    echo "  - If you downloaded the asset into shared storage, grant access once with"
+    echo "      termux-setup-storage"
+    echo "    then copy it from ~/storage/downloads/ and install with:"
+    echo "      sh install.sh --file <downloaded-binary>"
+    echo "  - Start the TUI with 'rustcode'; use 'rustcode --help' for all commands."
+fi
