@@ -79,6 +79,29 @@ fn default_agents() -> Vec<AgentSpec> {
                 "feedback-synthesize",
             ],
         ),
+        // Embeddable expert-team roles. Each stays within the synthesis ceiling:
+        // CTF and reverse roles use the shell lane for local analysis only; no
+        // agent declares network/credential tier or a boundary gate tool.
+        agent(
+            "fullstack-dev",
+            PermissionTier::P1ScopedWrite,
+            &["fullstack-api-design", "fullstack-frontend", "fullstack-persistence"],
+        ),
+        agent(
+            "ctf-solver",
+            PermissionTier::P2Shell,
+            &["ctf-recon", "ctf-exploit", "ctf-crypto"],
+        ),
+        agent(
+            "reverse-engineer",
+            PermissionTier::P2Shell,
+            &["reverse-static", "reverse-refactor"],
+        ),
+        agent(
+            "data-engineer",
+            PermissionTier::P0Read,
+            &["data-pipeline"],
+        ),
     ]
 }
 
@@ -307,7 +330,43 @@ type TeamTemplate<'a> = (
 // (team id, intent keywords, roles, registered capability ids, topology).
 // Fixed order is the deterministic tie-break when an intent matches several
 // templates; no clock, randomness, I/O or candidate-controlled id is consulted.
+// Embeddable expert teams (full-stack / CTF / reverse / data) come FIRST with
+// specific keywords so a broad generic term like "design" cannot shadow them;
+// the generic lanes below stay reachable for their own intents.
 const TEAM_TEMPLATES: &[TeamTemplate<'static>] = &[
+    (
+        "team-fullstack",
+        &["fullstack", "full-stack", "frontend", "backend", "web app"],
+        &["fullstack-dev", "analyst"],
+        &[
+            "fullstack-api-design",
+            "fullstack-frontend",
+            "fullstack-persistence",
+            "test-design",
+        ],
+        Topology::Pipeline,
+    ),
+    (
+        "team-ctf",
+        &["ctf", "capture the flag", "exploit", "pwn"],
+        &["ctf-solver", "analyst"],
+        &["ctf-recon", "ctf-exploit", "ctf-crypto"],
+        Topology::Pipeline,
+    ),
+    (
+        "team-reverse",
+        &["reverse", "binary", "decompil", "逆向", "反编译"],
+        &["reverse-engineer", "rust-implementer"],
+        &["reverse-static", "reverse-refactor"],
+        Topology::Pipeline,
+    ),
+    (
+        "team-data",
+        &["data pipeline", "etl", "data engineer", "ingest"],
+        &["data-engineer", "analyst"],
+        &["data-pipeline", "schema-validate"],
+        Topology::Pipeline,
+    ),
     (
         "team-security-review",
         &["security", "audit", "threat", "taint", "secret"],
@@ -722,5 +781,26 @@ mod tests {
             registry.validate(&bad),
             Err("team capability id is not registered".to_string())
         );
+    }
+
+    #[test]
+    fn embeddable_expert_teams_resolve_and_validate() {
+        let registry = BuiltinTeamRegistry::new();
+        // (intent, expected team id) -- full-stack, CTF, reverse, data lanes.
+        for (intent, expected) in [
+            ("build a fullstack web app", "team-fullstack"),
+            ("solve this ctf challenge", "team-ctf"),
+            ("reverse the binary", "team-reverse"),
+            ("design an etl data pipeline", "team-data"),
+        ] {
+            let team = registry
+                .resolve(intent)
+                .unwrap_or_else(|| panic!("no team for intent: {intent}"));
+            assert_eq!(team.id, expected);
+            assert!(
+                registry.validate(&team).is_ok(),
+                "team failed validation: {expected}"
+            );
+        }
     }
 }

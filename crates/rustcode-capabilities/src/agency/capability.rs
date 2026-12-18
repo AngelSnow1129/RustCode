@@ -355,6 +355,118 @@ pub fn built_in_capabilities() -> &'static [CapabilityModule] {
                 "Output is a candidate list only, with no mutation performed",
                 2,
             ),
+            // ---- C20-C28: embeddable expert-team capabilities ----------------
+            // Modeled after the department/role organization of agency-agents-zh:
+            // full-stack, CTF, reverse engineering, data and release lanes. Each
+            // module stays <= P2Shell and declares no boundary gate tool (V2/V4).
+            // C20
+            module(
+                "fullstack-api-design",
+                &["spec"],
+                &["api-contract"],
+                &["read_file", "grep"],
+                PermissionTier::P0Read,
+                ModelTier::Capable,
+                &["spec provided"],
+                "Contract lists endpoints, methods, schemas and error cases",
+                3,
+            ),
+            // C21
+            module(
+                "fullstack-frontend",
+                &["design", "api-contract"],
+                &["web-ui"],
+                &["read_file", "edit_file"],
+                PermissionTier::P1ScopedWrite,
+                ModelTier::Capable,
+                &["write scope is disjoint"],
+                "UI is written inside the assigned scope and consumes the contract",
+                3,
+            ),
+            // C22
+            module(
+                "fullstack-persistence",
+                &["spec"],
+                &["db-schema"],
+                &["read_file", "grep"],
+                PermissionTier::P0Read,
+                ModelTier::Capable,
+                &["spec provided"],
+                "Schema covers entities, indexes and migration safety",
+                3,
+            ),
+            // C23
+            module(
+                "ctf-recon",
+                &["challenge"],
+                &["attack-surface"],
+                &["read_file", "grep", "bash"],
+                PermissionTier::P2Shell,
+                ModelTier::Capable,
+                &["challenge artifacts provided"],
+                "Surface lists entry points, file types and protections",
+                3,
+            ),
+            // C24
+            module(
+                "ctf-exploit",
+                &["attack-surface"],
+                &["exploit-plan"],
+                &["read_file", "grep", "bash"],
+                PermissionTier::P2Shell,
+                ModelTier::Reasoning,
+                &["attack surface provided"],
+                "Plan names the vulnerability class and a bounded local proof",
+                4,
+            ),
+            // C25
+            module(
+                "ctf-crypto",
+                &["ciphertext", "hint"],
+                &["crypto-analysis"],
+                &["read_file", "bash"],
+                PermissionTier::P2Shell,
+                ModelTier::Reasoning,
+                &["ciphertext provided"],
+                "Analysis identifies scheme, key weakness and a local recovery step",
+                4,
+            ),
+            // C26
+            module(
+                "reverse-static",
+                &["binary"],
+                &["control-flow-map"],
+                &["read_file", "bash"],
+                PermissionTier::P2Shell,
+                ModelTier::Capable,
+                &["binary provided"],
+                "Map lists functions, imports and reconstructed control flow",
+                3,
+            ),
+            // C27
+            module(
+                "reverse-refactor",
+                &["control-flow-map"],
+                &["refactor-plan"],
+                &["read_file", "grep"],
+                PermissionTier::P0Read,
+                ModelTier::Capable,
+                &["control flow map provided"],
+                "Plan maps reconstructed logic to a behavior-equivalent structure",
+                3,
+            ),
+            // C28
+            module(
+                "data-pipeline",
+                &["spec"],
+                &["etl-plan"],
+                &["read_file", "grep"],
+                PermissionTier::P0Read,
+                ModelTier::Balanced,
+                &["spec provided"],
+                "Plan covers sources, transforms, sinks and idempotency",
+                2,
+            ),
         ]
     })
 }
@@ -370,13 +482,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn built_in_catalog_has_nineteen_unique_ids() {
+    fn built_in_catalog_has_twenty_eight_unique_ids() {
         let catalog = built_in_capabilities();
-        assert_eq!(catalog.len(), 19);
+        assert_eq!(catalog.len(), 28);
         let mut ids: Vec<&str> = catalog.iter().map(|module| module.id.as_str()).collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), 19);
+        assert_eq!(ids.len(), 28);
+    }
+
+    #[test]
+    fn expert_team_capabilities_are_registered() {
+        // Full-stack / CTF / reverse / data lanes must be discoverable by id so
+        // intent resolution and gap-driven synthesis can reference them.
+        for id in [
+            "fullstack-api-design",
+            "fullstack-frontend",
+            "fullstack-persistence",
+            "ctf-recon",
+            "ctf-exploit",
+            "ctf-crypto",
+            "reverse-static",
+            "reverse-refactor",
+            "data-pipeline",
+        ] {
+            assert!(capability_by_id(id).is_some(), "missing capability: {id}");
+        }
     }
 
     #[test]

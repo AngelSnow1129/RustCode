@@ -14,6 +14,7 @@ mod feedback;
 mod gate;
 mod orchestrator;
 mod planner;
+mod run;
 
 // Single, concentrated dependency point on the capabilities data layer so a
 // module-layout change in rustcode-capabilities only needs to be fixed here.
@@ -25,6 +26,7 @@ pub use feedback::{CapabilityStat, Feedback, OptimizationCandidate};
 pub use gate::{GateCriterion, GateDecision, GateId, GateReport};
 pub use orchestrator::{DeterministicOrchestrator, InjectedOps, Orchestrator, TierViolation};
 pub use planner::{plan, CycleError, TaskGraph, TaskNode};
+pub use run::{disabled_run, run, AgencyRun, RunError};
 
 #[cfg(test)]
 mod tests {

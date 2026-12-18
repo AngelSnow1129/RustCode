@@ -161,6 +161,20 @@
         <p>用这个参数启动会把上面四级<strong>全部短路成自动放行</strong>——包括 <code>rm -rf</code>、<code>git push --force</code>、写项目外——完全不弹窗。只在你不介意丢失的一次性 / 沙箱环境里用。</p>
       </div>
 
+      <h2 id="preauth">预授权规则(专家团不再逐次弹窗)</h2>
+      <p>专家团(task 工具)派发带 worker 时会标记为 risky,每次都弹审批。现在可以在 <code>config.toml</code> 里声明 <code>[permissions]</code> 规则,把<strong>可信范围内</strong>的调用预先放行——介于「每次都问」和「<code>--dangerously-skip-permissions</code> 全放行」之间,无需完全权限。</p>
+      <pre><code>[permissions]
+allow = [                       # 允许规则清单
+  "Bash(npm run test:*)",      # 某个命令族
+  "Task(worker:src/**)",       # worker 写范围落在 src/ 下的团队派发
+  "Task(worker:docs/**)",      # 文档目录内的团队派发
+]
+deny = ["Task(worker:secrets/**)"]   # deny 永远优先</code></pre>
+      <p>规则语法兼容 Claude Code:裸工具名匹配任意参数,<code>Tool(pattern)</code> 用 <code>*</code> 通配(可跨 <code>/</code>)。<strong>团队派发是全有或全无</strong>:一个批次里所有 worker 的 scope 都被 allow 规则覆盖才放行,只覆盖其中一个不会放行其余——这正是避免「一条规则拿到完全权限」的关键。敏感路径(密钥、<code>~/.ssh</code> 等)即使命中 allow 也仍会弹窗。规则为空时行为与以前完全一致。</p>
+
+      <h2 id="agency">专家团编排(dry-run)</h2>
+      <p>内置能力覆盖全栈、CTF、逆向重构、数据分析等专家团。设置 <code>RUSTCODE_AGENCY=1</code> 后,<code>rustcode agency "solve this ctf challenge" --cap ctf-exploit</code> 会解析专家团、输出任务图与派发信封并报告能力缺口,<strong>只产参数、不执行任何工具</strong>。未开启开关时命令直接拒绝,不会静默运行。</p>
+
       <h2 id="config">配置参考</h2>
       <p>MCP 信任写在 <code>mcp.json</code> 里——项目级 <code>.mcp.json</code> 或用户级 <code>~/.rustcode/mcp.json</code>——按 server 配置:</p>
       <table>

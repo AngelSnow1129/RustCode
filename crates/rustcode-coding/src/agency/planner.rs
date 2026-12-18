@@ -23,6 +23,7 @@ pub struct TaskNode {
 }
 
 /// A DAG of [`TaskNode`]s plus the original intent it was derived from.
+#[derive(Clone, Debug)]
 pub struct TaskGraph {
     pub nodes: Vec<TaskNode>,
     pub intent: String,

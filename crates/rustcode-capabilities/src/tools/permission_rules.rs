@@ -226,6 +226,11 @@ impl PermissionRules {
     }
 
     /// Decide one call. `deny` wins; `allow` is suppressed for sensitive-path arguments.
+    ///
+    /// Team dispatch (`task`) is special: a batch is pre-authorized only when EVERY
+    /// worker write-scope is covered by an allow rule. A rule that covers one scope
+    /// of a multi-worker batch must not silently pre-authorize the rest -- that is
+    /// exactly the "one scope grants full permission" hole this gate must not have.
     pub fn decide(&self, tool: &str, args: &str, cwd: &Path) -> RuleDecision {
         if self.is_empty() {
             return RuleDecision::NoMatch;
@@ -234,16 +239,68 @@ impl PermissionRules {
         if self.deny.iter().any(|r| r.matches(tool, &targets)) {
             return RuleDecision::Deny;
         }
-        if self.allow.iter().any(|r| r.matches(tool, &targets)) {
-            // HARD FLOOR: a user allow-rule pre-authorizes convenience, never a secret. A
-            // sensitive target falls through so the normal gates still prompt.
-            if references_sensitive_path(args) {
-                return RuleDecision::NoMatch;
+        // HARD FLOOR: a user allow-rule pre-authorizes convenience, never a secret. A
+        // sensitive target falls through so the normal gates still prompt.
+        if references_sensitive_path(args) {
+            return RuleDecision::NoMatch;
+        }
+        if canonical_tool(tool) == "task" {
+            let required = task_worker_scopes(args);
+            if !required.is_empty() {
+                // ALL worker scopes must be covered -- never partial coverage.
+                let all_covered = required.iter().all(|scope| {
+                    let qualified = format!("worker:{scope}");
+                    self.allow
+                        .iter()
+                        .any(|r| r.matches(tool, &[qualified.clone(), scope.clone()]))
+                });
+                return if all_covered {
+                    RuleDecision::Allow
+                } else {
+                    RuleDecision::NoMatch
+                };
             }
+            // Explore-only / empty batch: fall through to a plain rule match.
+        }
+        if self.allow.iter().any(|r| r.matches(tool, &targets)) {
             return RuleDecision::Allow;
         }
         RuleDecision::NoMatch
     }
+}
+
+/// Worker write-scopes declared in a `task` batch. These are the scopes that a
+/// pre-authorization rule must cover in full. Returns an empty vec when the batch
+/// has no `worker` subtask (explore-only), which needs no scope coverage.
+fn task_worker_scopes(args: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(args) else {
+        return Vec::new();
+    };
+    let Some(tasks) = value.get("tasks").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for t in tasks {
+        let is_worker = t
+            .get("permission")
+            .and_then(|v| v.as_str())
+            .map(|s| s.eq_ignore_ascii_case("worker"))
+            .unwrap_or(false);
+        if !is_worker {
+            continue;
+        }
+        if let Some(scopes) = t.get("scope").and_then(|v| v.as_array()) {
+            for s in scopes.iter().filter_map(|v| v.as_str()) {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The strings a rule pattern is matched against for this call. `bash` matches on its
@@ -264,6 +321,27 @@ fn match_targets(tool: &str, args: &str, cwd: &Path) -> Vec<String> {
             .and_then(|v| v.as_str())
             .map(|c| vec![normalize_command_for_grant(c)])
             .unwrap_or_default();
+    }
+    // Team dispatch: expose each worker scope both qualified (`worker:<scope>`)
+    // and bare, so `deny` rules can target the team lane precisely and `Task(...)`
+    // rules can be written in either form. Coverage (allow) is checked in `decide`.
+    if canonical_tool(tool) == "task" {
+        let mut targets = Vec::new();
+        for scope in task_worker_scopes(args) {
+            targets.push(format!("worker:{scope}"));
+            targets.push(scope);
+        }
+        if let Some(tasks) = value.get("tasks").and_then(|v| v.as_array()) {
+            for t in tasks {
+                if let Some(p) = t.get("permission").and_then(|v| v.as_str()) {
+                    targets.push(p.to_ascii_lowercase());
+                }
+                if let Some(role) = t.get("role").and_then(|v| v.as_str()) {
+                    targets.push(format!("role:{role}"));
+                }
+            }
+        }
+        return targets;
     }
     let mut targets = Vec::new();
     for raw in super::target_arg_values(args) {
@@ -570,5 +648,79 @@ mod tests {
             r.decide("bash", &bash_args("git   status  # check"), &cwd()),
             RuleDecision::Allow
         );
+    }
+
+    fn task_args(tasks: serde_json::Value) -> String {
+        serde_json::json!({ "tasks": tasks }).to_string()
+    }
+
+    fn worker(scope: &[&str]) -> serde_json::Value {
+        serde_json::json!({
+            "description": "do work",
+            "prompt": "work",
+            "permission": "worker",
+            "scope": scope,
+        })
+    }
+
+    #[test]
+    fn task_scope_preauthorizes_only_when_every_worker_scope_is_covered() {
+        // A single worker whose scope is covered by the rule -> allow.
+        let r = rules(&["Task(worker:src/**)"], &[]);
+        let one = task_args(serde_json::json!([worker(&["src/auth/**"])]));
+        assert_eq!(r.decide("task", &one, &cwd()), RuleDecision::Allow);
+
+        // One covered + one NOT covered -> NoMatch (partial coverage must NOT
+        // pre-authorize a multi-worker batch: that is the "full permission" hole).
+        let two = task_args(serde_json::json!([
+            worker(&["src/auth/**"]),
+            worker(&["docs/**"])
+        ]));
+        assert_eq!(r.decide("task", &two, &cwd()), RuleDecision::NoMatch);
+    }
+
+    #[test]
+    fn task_all_scopes_covered_requires_matching_rules_for_each() {
+        let r = rules(&["Task(worker:src/**)", "Task(worker:docs/**)"], &[]);
+        let two = task_args(serde_json::json!([
+            worker(&["src/auth/**"]),
+            worker(&["docs/**"])
+        ]));
+        assert_eq!(r.decide("task", &two, &cwd()), RuleDecision::Allow);
+    }
+
+    #[test]
+    fn task_deny_rule_blocks_even_when_allow_covers_all_scopes() {
+        // deny wins: an explicit deny on one scope blocks the whole batch.
+        let r = rules(
+            &["Task(worker:src/**)", "Task(worker:docs/**)"],
+            &["Task(worker:docs/**)"],
+        );
+        let two = task_args(serde_json::json!([
+            worker(&["src/auth/**"]),
+            worker(&["docs/**"])
+        ]));
+        assert_eq!(r.decide("task", &two, &cwd()), RuleDecision::Deny);
+    }
+
+    #[test]
+    fn task_scope_rule_never_preauthorizes_sensitive_path() {
+        let r = rules(&["Task(worker:**)"], &[]);
+        let sensitive = task_args(serde_json::json!([worker(&["~/.ssh"])]));
+        assert_eq!(
+            r.decide("task", &sensitive, &cwd()),
+            RuleDecision::NoMatch
+        );
+    }
+
+    #[test]
+    fn task_explore_only_falls_back_to_plain_rule_match() {
+        let r = rules(&["Task"], &[]);
+        let explore = task_args(serde_json::json!([serde_json::json!({
+            "description": "look",
+            "prompt": "look",
+            "permission": "explore",
+        })]));
+        assert_eq!(r.decide("task", &explore, &cwd()), RuleDecision::Allow);
     }
 }

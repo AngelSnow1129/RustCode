@@ -29,6 +29,7 @@ pub use manifest::{
 pub use registry::{
     BuiltinCapabilityRegistry, BuiltinTeamRegistry, CapabilityRegistry, TeamRegistry,
 };
+pub use gap::{choose_strategy, CapabilityGap, CoverageReport, GapKind, Strategy};
 
 fn parse_agency_enabled(value: Option<&str>) -> bool {
     value.is_some_and(|raw| matches!(raw.to_ascii_lowercase().as_str(), "1" | "true" | "on"))

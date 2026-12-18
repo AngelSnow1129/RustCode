@@ -50,6 +50,7 @@ mod memory;
 pub mod open_file;
 pub mod output_artifact;
 pub mod parallel_edit;
+pub mod permission_rules;
 pub mod read;
 pub mod repair;
 pub mod report_finding;

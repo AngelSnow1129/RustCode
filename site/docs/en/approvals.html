@@ -161,6 +161,20 @@
         <p>Launching with this flag <strong>short-circuits all four levels to auto-approve</strong> — including <code>rm -rf</code>, <code>git push --force</code>, and writes outside the project — with no prompts at all. Only use it in throwaway or sandboxed environments you don't mind losing.</p>
       </div>
 
+      <h2 id="preauth">Pre-authorization rules (no more per-dispatch prompts for teams)</h2>
+      <p>A team dispatch (<code>task</code> tool) with a worker is marked risky and prompts every time. You can now declare <code>[permissions]</code> rules in <code>config.toml</code> to pre-authorize calls <strong>within a trusted scope</strong> — the middle ground between "ask every time" and the full-access <code>--dangerously-skip-permissions</code>.</p>
+      <pre><code>[permissions]
+allow = [
+  "Bash(npm run test:*)",      # a command family
+  "Task(worker:src/**)",       # team dispatch whose worker write scope is under src/
+  "Task(worker:docs/**)",
+]
+deny = ["Task(worker:secrets/**)"]   # deny always wins</code></pre>
+      <p>Rule syntax is Claude Code compatible: a bare tool name matches any arguments, <code>Tool(pattern)</code> uses <code>*</code> wildcards (spanning <code>/</code>). <strong>Team dispatch is all-or-nothing</strong>: a batch is pre-authorized only when EVERY worker's scope is covered by an allow rule — covering one worker never grants the rest. This is what prevents "one rule = full permission". Sensitive paths (keys, <code>~/.ssh</code>, …) still prompt even if an allow rule matches. With no rules, behavior is unchanged.</p>
+
+      <h2 id="agency">Expert-team orchestration (dry-run)</h2>
+      <p>Built-in capabilities cover full-stack, CTF, reverse-engineering and data teams. With <code>RUSTCODE_AGENCY=1</code>, <code>rustcode agency "solve this ctf challenge" --cap ctf-exploit</code> resolves a team, prints the task graph and delegate envelopes, and reports capability gaps — <strong>parameters only, no tool is executed</strong>. Without the switch the command refuses instead of silently running.</p>
+
       <h2 id="config">Config reference</h2>
       <p>MCP trust lives in <code>mcp.json</code> — project-level <code>.mcp.json</code> or user-level <code>~/.rustcode/mcp.json</code> — per server:</p>
       <table>

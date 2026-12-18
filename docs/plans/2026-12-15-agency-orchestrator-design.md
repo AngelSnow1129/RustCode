@@ -141,10 +141,40 @@
 - 角色为十四值封闭枚举，派发只能降维映射到既有角色，无法表达新角色语义。
 - 团队规格与智能体规格均无作用域字段，团队校验无法做作用域重叠校验。
 - 来源记录仅为内存结构，无持久化与回滚执行链路。
-- 环境开关默认关闭且当前无命令行挂载，能力仅作为库接口可用。
+- 环境开关默认关闭；命令行挂载见 §12.3（已打通 dry-run 入口，真实派发仍由主会话执行）。
 - 影子运行只产出数据结构，不执行真实判据。
 - 提示哈希使用标准库 `DefaultHasher`，不承诺跨编译器版本稳定，若需长期持久化须另评。
 
-## 12. 术语一致性
+## 12. 后续增补（2026-12-18）
+
+本节记录在本设计冻结之后追加的三项实现，均保持 additive、不改冻结契约。
+
+### 12.1 权限拦截修复：预授权门接入运行时
+
+原 `PermissionRuleGate` 所在文件既未在 `tools/mod.rs` 声明为模块、也无任何装配点，是彻底死代码；用户声明的 `[permissions]` 规则不会生效，叠加 `task` 工具在“含 worker”时整体判为 Risky、审批按精确 JSON 参数授权（每次派发参数不同，“Always” 几乎不可能命中），表现为“专家团总要求完全权限、反复被拦截”。
+
+修复：1) 在 `rustcode-capabilities` 中将 `permission_rules` 声明为正式模块；2) 在 `rustcode-config` 增加 `[permissions] allow/deny` 配置（`PermissionConfig`，缺省为空）；3) 在 `rustcode-coding::parts::assemble` 中，于硬边界与 CC PreToolUse 之后、各便利门与 `ApprovalMiddleware` 之前注册该门——规则只能跳过弹窗，不能越过安全边界；4) 为 `task` 工具增加基于 scope 的结构化匹配，放行语义为「批次内**所有** worker 的 scope 都被某条 allow 规则覆盖」，任一未覆盖即回落为弹窗；deny 优先、敏感路径即使命中 allow 仍弹窗。规则为空时行为与改动前逐字节一致。
+
+### 12.2 可嵌入专家团类型
+
+参考 `agency-agents-zh` 按“部门/岗位”组织智能体的方式，把常见专家团落在能力注册表（`TEAM_TEMPLATES`）与内置能力目录（`BUILT_IN`）：
+
+| 专家团 | 意图关键字 | 角色 | 复用能力 |
+|---|---|---|---|
+| `team-fullstack` | fullstack / frontend / backend / web app | fullstack-dev, analyst | api-design, frontend, persistence, test-design |
+| `team-ctf` | ctf / exploit / pwn | ctf-solver, analyst | recon, exploit, crypto |
+| `team-reverse` | reverse / binary / 逆向 / 反编译 | reverse-engineer, rust-implementer | static, refactor |
+| `team-data` | data pipeline / etl / ingest | data-engineer, analyst | data-pipeline, schema-validate |
+| 既有四团 | security / explore / rust / analysis | 见注册表 | 见注册表 |
+
+每个能力模块含输入/输出/工具/权限档/模型档/前置条件/成功标准/成本提示，均 ≤ P2Shell 且不含边界门工具；职责边界由“关键规则 + 成功标准 + 禁用工具表”约束（对齐参考项目的 frontmatter + 正文结构 + lint 思路）。
+
+### 12.3 按任务动态调度与可达入口
+
+新增纯函数入口 `rustcode_coding::agency::run(intent, granted_tier, requested_capabilities)`：解析团队 → 规划任务图 → 校验授予档 → 产出派发信封 → 折叠门禁判决 → 观测反馈 → 计算能力缺口覆盖报告。缺口由 `choose_strategy` 给出处置档（Reuse/Extend/Specialize/Synthesize/Escalate），驱动 §6 的自补全闭环；越级与未知意图一律失败即关闭，不产出信封。
+
+CLI 挂载：`RUSTCODE_AGENCY=1 rustcode agency "<intent>" --cap <id> --tier p0|p1|p2` 打印团队、任务图、派发信封与缺口报告（dry-run，只产参数、不执行工具）；未开启开关时命令直接拒绝。动态调度即由“意图 → 团队解析 → 任务图 → 信封 → 主会话执行”实现，执行权始终留在主会话，编排层不持有运行时生命周期。
+
+## 13. 术语一致性
 
 本文统一采用下列中文表述对应英文符号：能力模块、智能体、专家团、能力需求、匹配结果、缺口、覆盖报告、策略梯、合成模板、来源记录、校验报告、任务图、派发信封、门禁判决、优化候选、权限档、授予档、失败即关闭、降维映射。英文符号与类型名保持原样，中文叙述中重复出现时不再加代码标记。

@@ -370,6 +370,30 @@ pub struct ExternalSubagentConfig {
     pub enabled: bool,
 }
 
+/// User-declared tool pre-authorization rules (`[permissions]`).
+///
+/// The middle ground between "approve every call" and
+/// `--dangerously-skip-permissions`. `allow` / `deny` entries use the Claude
+/// Code compatible `Tool` / `Tool(pattern)` syntax. For team dispatch, a
+/// `Task(worker:<scope>)` rule pre-authorizes a worker whose declared write
+/// scope is covered by `<scope>`; the gate requires EVERY worker scope to be
+/// covered, never just one, so a broad rule cannot be partially satisfied.
+/// Defaults to empty: with no rules the gate stays unregistered and the
+/// existing approval behavior is unchanged.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PermissionConfig {
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub deny: Vec<String>,
+}
+
+impl PermissionConfig {
+    pub fn is_empty(&self) -> bool {
+        self.allow.is_empty() && self.deny.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     /// Legacy default selection (a `[providers.*]` key). `#[serde(default)]` so a
@@ -446,6 +470,10 @@ pub struct Config {
     /// [`SubAgentConfig`], including a configurable 200-round high-water mark.
     #[serde(default)]
     pub subagent: SubAgentConfig,
+    /// User-declared pre-authorization rules (`[permissions]`). Empty by default:
+    /// no gate is registered and every call keeps its current approval behavior.
+    #[serde(default, skip_serializing_if = "PermissionConfig::is_empty")]
+    pub permissions: PermissionConfig,
     /// /loop command policy. Missing from older configs -> max_rounds=100.
     /// TOML section is `[loop_config]` (bare `loop` is a Rust keyword).
     #[serde(default)]
@@ -933,6 +961,7 @@ impl Default for Config {
             lsp: Default::default(),
             auto_commit: false,
             subagent: Default::default(),
+            permissions: Default::default(),
             loop_config: Default::default(),
             schedule: ScheduleConfig::default(),
             coding: CodingConfig::default(),
@@ -3406,6 +3435,7 @@ model = "missing-type"
             lsp: Default::default(),
             auto_commit: false,
             subagent: Default::default(),
+            permissions: Default::default(),
             loop_config: Default::default(),
             schedule: ScheduleConfig::default(),
             coding: CodingConfig::default(),

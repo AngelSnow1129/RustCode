@@ -33,6 +33,7 @@ use rustcode_capabilities::session::{
 use rustcode_capabilities::skills::{
     register_skill_tools, runtime_skill_dirs, SkillCatalogHook, SkillRegistry,
 };
+use rustcode_capabilities::tools::permission_rules::{PermissionRuleGate, PermissionRules};
 use rustcode_capabilities::tools::{
     register_coding_tools_with_vision, ApprovalMiddleware, ArtifactMiddleware, ArtifactStore,
     BashWorkspaceGate, FetchOutputTool, OpenFileWorkspaceGate, ReadFileTool,
@@ -1857,6 +1858,31 @@ pub fn assemble(
     // middleware overhead).
     if let Some(cc) = &parts.cc_external_hooks {
         builder = builder.middleware(cc.clone());
+    }
+    // User-declared pre-authorization (`[permissions] allow/deny`). Registered AFTER the
+    // hard boundaries (turn policy / plan mode / credential / sensitive-path) and the CC
+    // PreToolUse hook, but BEFORE every convenience gate and the generic approval gate --
+    // a matched rule may skip a PROMPT, never a security boundary. This is the missing
+    // middle between "approve every call" and `--dangerously-skip-permissions`; it is how
+    // a team dispatch becomes non-interactive inside a trusted scope without granting
+    // full/root access. Empty rules => no gate, byte-identical to prior behavior.
+    let perm_rules = cfg
+        .subagent_config
+        .as_ref()
+        .map(|c| {
+            let (rules, invalid) =
+                PermissionRules::parse(&c.permissions.allow, &c.permissions.deny);
+            for bad in invalid {
+                eprintln!("permissions: ignoring invalid rule: {bad}");
+            }
+            rules
+        })
+        .unwrap_or_default();
+    if !perm_rules.is_empty() {
+        builder = builder.middleware(Arc::new(PermissionRuleGate::new(
+            Arc::new(perm_rules),
+            parts.shared_cwd.clone(),
+        )));
     }
     let mut builder = builder
         // open_file is Risky (launches a GUI), so approval would prompt on EVERY preview.

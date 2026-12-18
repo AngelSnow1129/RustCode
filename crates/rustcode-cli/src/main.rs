@@ -1312,6 +1312,18 @@ enum Commands {
     /// the ACP client's `session/new` request.
     #[command(hide = true)]
     Acp,
+    /// Orchestrate an expert team for an intent (dry-run: emits the plan and
+    /// delegate envelopes, executes nothing). Requires RUSTCODE_AGENCY=1.
+    Agency {
+        /// Natural-language intent, e.g. "solve this ctf challenge".
+        intent: String,
+        /// Capability ids to check coverage for (repeatable).
+        #[arg(long = "cap")]
+        capabilities: Vec<String>,
+        /// Granted permission tier ceiling: p0 | p1 | p2 (default p2).
+        #[arg(long, default_value = "p2")]
+        tier: String,
+    },
 }
 
 #[derive(clap::Args)]
@@ -4919,6 +4931,11 @@ async fn handle_command(cmd: Commands) -> Result<()> {
         }
         Commands::Upgrade { force } => run_upgrade_cli(force).await,
         Commands::Rollback => run_rollback_cli(),
+        Commands::Agency {
+            intent,
+            capabilities,
+            tier,
+        } => run_agency_cli(&intent, &capabilities, &tier),
         Commands::Uninstall {
             yes,
             purge,
@@ -5851,6 +5868,70 @@ async fn run_upgrade_cli(force: bool) -> Result<()> {
                 error: &e.to_string()
             })
         )),
+    }
+}
+
+/// `rustcode agency <intent>` — dry-run the expert-team orchestrator.
+///
+/// Gated by `RUSTCODE_AGENCY=1` (same switch as the library surface): without
+/// it the command refuses rather than silently running. It prints the resolved
+/// team, the planned task graph, the delegate envelopes (parameters only, no
+/// execution) and the capability-gap coverage. Nothing is dispatched.
+fn run_agency_cli(intent: &str, capabilities: &[String], tier: &str) -> Result<()> {
+    use rustcode_capabilities::agency::PermissionTier;
+    use rustcode_coding::agency::{run, RunError};
+
+    if !rustcode_capabilities::agency::agency_enabled() {
+        println!(
+            "agency is disabled; set RUSTCODE_AGENCY=1 to enable it (dry-run only, executes nothing)"
+        );
+        return Ok(());
+    }
+    let granted = match tier.to_ascii_lowercase().as_str() {
+        "p0" => PermissionTier::P0Read,
+        "p1" => PermissionTier::P1ScopedWrite,
+        "p2" => PermissionTier::P2Shell,
+        other => {
+            anyhow::bail!("invalid --tier '{other}'; expected p0 | p1 | p2");
+        }
+    };
+    match run(intent, granted, capabilities) {
+        Ok(out) => {
+            let payload = serde_json::json!({
+                "team_id": out.team_id,
+                "enabled": out.enabled,
+                "intent": out.graph.intent,
+                "nodes": out.graph.nodes.iter().map(|n| serde_json::json!({
+                    "id": n.id,
+                    "capability": n.capability.id,
+                    "tier": n.tier.as_str(),
+                    "dependencies": n.dependencies,
+                })).collect::<Vec<_>>(),
+                "envelopes": out.envelopes,
+                "gate": format!("{:?}", out.gate),
+                "coverage": {
+                    "total_required": out.coverage.total_required,
+                    "covered": out.coverage.covered,
+                    "gaps": out.coverage.gaps.iter().map(|g| serde_json::json!({
+                        "capability": g.req.id,
+                        "kind": format!("{:?}", g.kind),
+                    })).collect::<Vec<_>>(),
+                },
+            });
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+            Ok(())
+        }
+        Err(RunError::UnknownIntent) => {
+            anyhow::bail!("no registered expert team matches intent '{intent}'");
+        }
+        Err(RunError::OverTier(v)) => {
+            anyhow::bail!(
+                "task '{}' requires tier {:?} above granted {:?}",
+                v.task_id,
+                v.requested,
+                v.granted
+            );
+        }
     }
 }
 
