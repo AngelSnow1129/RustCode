@@ -89,10 +89,10 @@
 
       <h3 id="方式-1一键安装推荐">方式 1:一键安装(推荐)</h3>
       <p>在 macOS 或 Linux 或 HarmonyOS PC 终端执行:</p>
-      <pre><code>curl -fsSL https://raw.gitcode.com/SecLab/RustCode/raw/main/scripts/install.sh | sh</code></pre>
+      <pre><code>curl -fsSL https://gitcode.com/api/v5/repos/SecLab/RustCode/raw/scripts/install.sh?ref=dev | sh</code></pre>
       <p>脚本会自动下载对应平台的预编译二进制,并放置到 <code>~/.local/bin/rustcode</code>。请确保该目录在 <code>PATH</code> 中。</p>
       <p>在 Windows PowerShell 中执行:</p>
-      <pre><code>irm https://raw.gitcode.com/SecLab/RustCode/raw/main/scripts/install.ps1 | iex</code></pre>
+      <pre><code>irm https://gitcode.com/api/v5/repos/SecLab/RustCode/raw/scripts/install.ps1?ref=dev | iex</code></pre>
       <p>脚本会自动下载 Windows x64 预编译二进制,并完成 <code>PATH</code> 配置,新开终端即可使用 <code>rustcode</code> 命令。</p>
 
       <h3 id="android-termux">Android（Termux，64 位）</h3>

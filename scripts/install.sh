@@ -248,6 +248,9 @@ set_fetch_tools
 if [ "$DOWNLOADED" != "1" ] && [ -z "$_fetch" ] && [ "${RUSTCODE_BOOTSTRAP_TOOL:-1}" = "1" ]; then
     echo "==> Neither curl nor wget found; trying to install curl"
     if command -v pkg >/dev/null 2>&1; then
+        # Termux: a fresh install has an empty package index; `pkg install`
+        # fails on a never-updated device, so refresh the index first.
+        pkg update -y >/dev/null 2>&1 || :
         pkg install -y curl >/dev/null 2>&1 || :          # Termux
     elif command -v apt-get >/dev/null 2>&1; then
         if [ "$(id -u)" -eq 0 ]; then

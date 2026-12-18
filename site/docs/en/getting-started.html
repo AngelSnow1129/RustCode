@@ -89,10 +89,10 @@
 
       <h3 id="option-1-one-click-install-recommended">Option 1: one-click install (recommended)</h3>
       <p>On macOS, Linux, or HarmonyOS PC:</p>
-      <pre><code>curl -fsSL https://raw.gitcode.com/SecLab/RustCode/raw/main/scripts/install.sh | sh</code></pre>
+      <pre><code>curl -fsSL https://gitcode.com/api/v5/repos/SecLab/RustCode/raw/scripts/install.sh?ref=dev | sh</code></pre>
       <p>The script downloads the prebuilt binary for your platform and places it at <code>~/.local/bin/rustcode</code>. Make sure that directory is on your <code>PATH</code>.</p>
       <p>On Windows PowerShell:</p>
-      <pre><code>irm https://raw.gitcode.com/SecLab/RustCode/raw/main/scripts/install.ps1 | iex</code></pre>
+      <pre><code>irm https://gitcode.com/api/v5/repos/SecLab/RustCode/raw/scripts/install.ps1?ref=dev | iex</code></pre>
       <p>It downloads the Windows x64 prebuilt binary and updates <code>PATH</code>; open a fresh terminal to use the <code>rustcode</code> command.</p>
 
       <h3 id="android-termux">Android (Termux, 64-bit)</h3>
