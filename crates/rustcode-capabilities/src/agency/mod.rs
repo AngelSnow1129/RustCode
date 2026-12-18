@@ -22,6 +22,7 @@ pub use capability::{
     built_in_capabilities, capability_by_id, AgentId, CapabilityId, CapabilityMatch,
     CapabilityModule, CapabilityReq, MatchTier, TeamId,
 };
+pub use gap::{choose_strategy, CapabilityGap, CoverageReport, GapKind, Strategy};
 pub use manifest::{
     agent_spec_from_yaml, agent_spec_to_yaml, team_spec_from_yaml, team_spec_to_yaml, AgentSpec,
     CapabilitySource, ModelTier, PermissionTier, TeamSpec, Topology,
@@ -29,7 +30,6 @@ pub use manifest::{
 pub use registry::{
     BuiltinCapabilityRegistry, BuiltinTeamRegistry, CapabilityRegistry, TeamRegistry,
 };
-pub use gap::{choose_strategy, CapabilityGap, CoverageReport, GapKind, Strategy};
 
 fn parse_agency_enabled(value: Option<&str>) -> bool {
     value.is_some_and(|raw| matches!(raw.to_ascii_lowercase().as_str(), "1" | "true" | "on"))

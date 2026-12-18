@@ -85,7 +85,11 @@ fn default_agents() -> Vec<AgentSpec> {
         agent(
             "fullstack-dev",
             PermissionTier::P1ScopedWrite,
-            &["fullstack-api-design", "fullstack-frontend", "fullstack-persistence"],
+            &[
+                "fullstack-api-design",
+                "fullstack-frontend",
+                "fullstack-persistence",
+            ],
         ),
         agent(
             "ctf-solver",
@@ -97,11 +101,7 @@ fn default_agents() -> Vec<AgentSpec> {
             PermissionTier::P2Shell,
             &["reverse-static", "reverse-refactor"],
         ),
-        agent(
-            "data-engineer",
-            PermissionTier::P0Read,
-            &["data-pipeline"],
-        ),
+        agent("data-engineer", PermissionTier::P0Read, &["data-pipeline"]),
     ]
 }
 

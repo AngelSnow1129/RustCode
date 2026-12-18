@@ -642,7 +642,9 @@ mod tests {
             editor.fields[IDX_PROMPT].value = "prompt1".into();
             editor.fields[IDX_SCHEDULE].value = "daily 08:00".into();
             editor.fields[IDX_DEPENDS_ON].value = "a,b".into();
-            editor.fields[IDX_TRIGGERS].value = "ev1".into();
+            // Triggers must name an existing emitter task id (validate_graph
+            // rejects unknown trigger names), and `a`/`b` were saved above.
+            editor.fields[IDX_TRIGGERS].value = "a,b".into();
 
             let mut renderer = StubRenderer::default();
             let action = editor.submit(&mut renderer);
@@ -667,7 +669,7 @@ mod tests {
             assert!(path.exists(), "task file must be written");
             let saved = load("ok1").expect("saved task must load");
             assert_eq!(saved.depends_on, vec!["a".to_string(), "b".to_string()]);
-            assert_eq!(saved.triggers, vec!["ev1".to_string()]);
+            assert_eq!(saved.triggers, vec!["a".to_string(), "b".to_string()]);
             assert!(matches!(saved.schedule, Schedule::Daily { .. }));
         });
     }

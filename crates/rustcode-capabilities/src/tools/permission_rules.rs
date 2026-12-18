@@ -707,10 +707,7 @@ mod tests {
     fn task_scope_rule_never_preauthorizes_sensitive_path() {
         let r = rules(&["Task(worker:**)"], &[]);
         let sensitive = task_args(serde_json::json!([worker(&["~/.ssh"])]));
-        assert_eq!(
-            r.decide("task", &sensitive, &cwd()),
-            RuleDecision::NoMatch
-        );
+        assert_eq!(r.decide("task", &sensitive, &cwd()), RuleDecision::NoMatch);
     }
 
     #[test]

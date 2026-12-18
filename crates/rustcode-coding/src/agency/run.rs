@@ -67,7 +67,9 @@ pub fn run(
     requested_capabilities: &[String],
 ) -> Result<AgencyRun, RunError> {
     let team_registry = BuiltinTeamRegistry::new();
-    let team = team_registry.resolve(intent).ok_or(RunError::UnknownIntent)?;
+    let team = team_registry
+        .resolve(intent)
+        .ok_or(RunError::UnknownIntent)?;
 
     let orchestrator = DeterministicOrchestrator::new(granted_tier);
     let graph = orchestrator.plan(intent);
@@ -94,10 +96,7 @@ pub fn run(
             rustcode_capabilities::agency::CapabilityReq::new(id, tier, &[] as &[&str])
         })
         .collect();
-    let coverage = CoverageReport::from_gaps(
-        reqs.len(),
-        capability_registry.coverage(&reqs),
-    );
+    let coverage = CoverageReport::from_gaps(reqs.len(), capability_registry.coverage(&reqs));
 
     Ok(AgencyRun {
         team_id: Some(team.id),
@@ -118,7 +117,14 @@ pub fn disabled_run() -> AgencyRun {
         graph: plan(""),
         envelopes: Vec::new(),
         gate: GateDecision::Pending {
-            missing: vec!["G1".into(), "G2".into(), "G3".into(), "G4".into(), "G5".into(), "G6".into()],
+            missing: vec![
+                "G1".into(),
+                "G2".into(),
+                "G3".into(),
+                "G4".into(),
+                "G5".into(),
+                "G6".into(),
+            ],
         },
         feedback: Feedback::default(),
         coverage: CoverageReport::default(),
