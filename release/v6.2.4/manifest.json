@@ -1,0 +1,15 @@
+{
+  "version": "v6.2.4",
+  "ref": "dev",
+  "source": {
+    "sha": "141c2263c2c008554ddab879ea03482102416055",
+    "branch": "dev",
+    "dirty": true,
+    "built_at": "2026-12-20T10:45:12Z"
+  },
+  "binaries": {
+    "linux-arm64": { "file": "rustcode-v6.2.4-linux-arm64", "sha256": "db134bf6f32da838d838c1e311f1383be52eaf9ea2097a8f3ca846af50922970", "size": 37990560 },
+    "linux-x64": { "file": "rustcode-v6.2.4-linux-x64", "sha256": "24e42351514688401bf1d6b0c9ef0f57aa2df3a1eed0883d6f12255fbdc934b1", "size": 42095448 },
+    "windows-x64": { "file": "rustcode-v6.2.4-windows-x64.exe", "sha256": "28cec1326dd3c0179ef08fa2953023bda8809f68bdff0a1bb2be73d2e42bc2d3", "size": 40017408 }
+  }
+}
