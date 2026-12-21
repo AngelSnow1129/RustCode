@@ -13,7 +13,7 @@ use tokio::time::timeout;
 
 use super::client::McpClient;
 use super::config::McpHttpAuthConfig;
-use super::oauth::{refresh_mcp_oauth_token, token_is_expired, McpTokenStore};
+use super::oauth::{refresh_mcp_oauth_token_saving_to, token_is_expired, McpTokenStore};
 use super::types::{
     initialize_params, CallToolResult, InitializeResult, ListToolsResult, ServerStatus,
 };
@@ -45,6 +45,9 @@ pub struct HttpClient {
     headers: BTreeMap<String, String>,
     auth: Option<McpHttpAuthConfig>,
     timeout_ms: u64,
+    /// 【R1】The injected token store: a host-kept document may back it. Every
+    /// token read/refresh goes through this, never the user tree's file.
+    tokens: McpTokenStore,
     status: Arc<Mutex<ServerStatus>>,
     next_id: AtomicU64,
     client: reqwest::Client,
@@ -78,6 +81,26 @@ impl HttpClient {
         auth: Option<McpHttpAuthConfig>,
         timeout_ms: Option<u64>,
     ) -> Result<Self, String> {
+        Self::try_new_with_tokens(
+            server_name,
+            url,
+            headers,
+            auth,
+            timeout_ms,
+            McpTokenStore::default(),
+        )
+    }
+
+    /// 【R1】Inject the token store the registry resolved (a host-kept document
+    /// may back it). Still uses the single egress factory — no `Client::new()`.
+    pub fn try_new_with_tokens(
+        server_name: String,
+        url: String,
+        headers: BTreeMap<String, String>,
+        auth: Option<McpHttpAuthConfig>,
+        timeout_ms: Option<u64>,
+        tokens: McpTokenStore,
+    ) -> Result<Self, String> {
         let effective_timeout_ms = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         let timeout = Duration::from_millis(effective_timeout_ms);
 
@@ -92,6 +115,7 @@ impl HttpClient {
             headers,
             auth,
             timeout_ms: effective_timeout_ms,
+            tokens,
             status: Arc::new(Mutex::new(ServerStatus::Disconnected)),
             next_id: AtomicU64::new(1),
             client,
@@ -281,17 +305,18 @@ impl HttpClient {
         let Some(McpHttpAuthConfig::OAuth(_)) = &self.auth else {
             return Ok(None);
         };
-        let Some(token) = McpTokenStore::default().load_token(&self.server_name)? else {
+        let Some(token) = self.tokens.load_token(&self.server_name)? else {
             return Ok(None);
         };
         if token_is_expired(&token) {
             let refreshed =
-                refresh_mcp_oauth_token(&self.server_name, &token).with_context(|| {
-                    format!(
-                        "MCP server {} OAuth token is expired; run `rustcode mcp login {}`",
-                        self.server_name, self.server_name
-                    )
-                })?;
+                refresh_mcp_oauth_token_saving_to(&self.server_name, &token, &self.tokens)
+                    .with_context(|| {
+                        format!(
+                            "MCP server {} OAuth token is expired; run `rustcode mcp login {}`",
+                            self.server_name, self.server_name
+                        )
+                    })?;
             return Ok(Some(refreshed.access_token));
         }
         Ok(Some(token.access_token))

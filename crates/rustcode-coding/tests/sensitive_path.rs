@@ -27,6 +27,8 @@ async fn sensitive_read_is_gated_and_fails_closed_through_full_assembly() {
     // A driver-approval wait this short degrades the un-answered round-trip to Deny fast.
     cfg.request_timeout = Some(Duration::from_millis(100));
     let opts = PrepareOptions {
+        mcp_user_config: None,
+        mcp_tokens: None,
         session: SessionMode::Disabled,
         tools: true,
         skill_dirs: Some(vec![project.path().join("skills")]),

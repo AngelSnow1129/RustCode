@@ -106,6 +106,7 @@ pub use runtime::{
 };
 /// The image type carried by [`UserInput`] / [`ImagePreprocessor`], re-exported
 /// so driver crates can implement the hook without naming `rustcode_kernel`.
+pub use rustcode_config::{DocumentResult, DocumentStore};
 pub use rustcode_kernel::message::ImageContent;
 pub use todo::TodoHook;
 pub use vision::{run_vl_caption, should_skip, vl_model_display, PreprocessOutcome};

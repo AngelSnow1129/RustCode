@@ -208,6 +208,8 @@ async fn full_assembly_lifecycle() {
     let mut parts2 = prepare(
         &cfg,
         PrepareOptions {
+            mcp_user_config: None,
+            mcp_tokens: None,
             session: SessionMode::Resume(session_id.clone()),
             ..opts()
         },
@@ -262,6 +264,8 @@ async fn full_assembly_lifecycle() {
     let mut parts3 = prepare(
         &cfg,
         PrepareOptions {
+            mcp_user_config: None,
+            mcp_tokens: None,
             session: SessionMode::Disabled, // independent of the session above
             ..opts()
         },

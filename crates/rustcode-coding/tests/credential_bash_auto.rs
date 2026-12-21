@@ -36,6 +36,8 @@ async fn run_credential_bash(auto_mode: bool) -> (bool, String, bool) {
     cfg.request_timeout = Some(Duration::from_millis(100));
     cfg.credential_shell_policy = rustcode_capabilities::tools::CredentialShellPolicy::Strict;
     let opts = PrepareOptions {
+        mcp_user_config: None,
+        mcp_tokens: None,
         session: SessionMode::Disabled,
         tools: true,
         skill_dirs: Some(vec![project.path().join("skills")]),

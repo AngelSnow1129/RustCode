@@ -114,6 +114,8 @@ async fn full_assembly_wire_prefix_is_cacheable_across_turns() {
     // Deterministic toolset: pin skills to an (empty) temp dir, MCP off, web off.
     // Memory ON -- the hook that rewrites the leading-system run is the main risk.
     let opts = PrepareOptions {
+        mcp_user_config: None,
+        mcp_tokens: None,
         session: SessionMode::Disabled,
         tools: true,
         skill_dirs: Some(vec![project.path().join("skills")]),
@@ -208,6 +210,8 @@ async fn tool_block_and_system_are_deterministic_across_independent_assemblies()
     std::fs::write(home.path().join("memory.md"), "- prefers tabs\n").unwrap();
     let cfg = cfg(project.path());
     let opts = || PrepareOptions {
+        mcp_user_config: None,
+        mcp_tokens: None,
         session: SessionMode::Disabled,
         tools: true,
         skill_dirs: Some(vec![project.path().join("skills")]),

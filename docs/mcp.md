@@ -121,6 +121,27 @@ MCP 总开关：`CodingRuntimeConfig.mcp` 默认 `true`；`rustcode-clix` 提供
 
 > **缓存红线**：MCP 工具定义属于 provider 请求的缓存前缀，所以连接在首轮之前发起、工具集不在会话中途原地变更；`/mcp reload` 是重建（新前缀世代），不是原地改。
 
+### 3.1 嵌入方自己保管用户级配置与令牌
+
+用户级 `~/.rustcode/mcp.json` 与 `~/.rustcode/mcp_auth.toml` 含密钥（token、headers、bearer），默认由本库以明文文件读写。嵌入方若想自己保管（加密落盘 / 钥匙串 / 数据库），可在装配期注入 `DocumentStore`：
+
+```rust
+// rustcode-config::DocumentStore：read() + update(edit) 两步，update 在宿主锁内完成读-改-写
+PrepareOptions {
+    mcp_user_config: Some(host_config_store), // 替代用户级 mcp.json
+    mcp_tokens: Some(host_token_store),       // 替代 mcp_auth.toml
+    ..Default::default()
+}
+```
+
+- **不注入 = 现有文件语义**：两字段默认 `None`，行为与过去逐字节一致，老用户不受影响。
+- **连接 / 读取**：注入后，用户级配置经 `store.read()` 取得文本并解析；项目级 `.mcp.json` 仍是明文文件（通常入库），不受影响。
+- **令牌**：HTTP server 运行时从注入的 token store 读 token；过期时经 `refresh_mcp_oauth_token_saving_to` 把刷新结果写回**同一个** store。该路径上用户树的 `mcp_auth.toml` 不被读写。
+- **编辑**：宿主文档的所有编辑走 `store.update()`，锁的语义由宿主决定；同一份编辑提供纯文本变换函数（`*_in_text`），与文件版的写出**逐字节等价**，不存在第二套逻辑。
+- **失败即报错，不静默降级**：宿主文档不可读时返回命名该文档的错误（不当成空配置、不写回覆盖）；刷新写回失败时请求失败，不降级为继续用旧 token。
+
+> 覆盖范围：本地仅支持「连接 / 读取 / token 刷新 / 项目文件始终为明文」这条链；上游的 `/mcp` rows/actions、enable/disable、logout、always-allow 写回依赖本地不存在的面板写 API，不在本子集内。集成测试见 `crates/rustcode-coding/tests/mcp_hosted_storage.rs`。
+
 ---
 
 ## 4. 工具命名、审批与放行

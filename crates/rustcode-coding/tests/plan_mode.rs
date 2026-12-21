@@ -25,6 +25,8 @@ async fn plan_mode_blocks_a_write_tool_through_full_assembly() {
     cfg.stream_timeout = Duration::from_secs(5);
     cfg.request_timeout = Some(Duration::from_secs(5));
     let opts = PrepareOptions {
+        mcp_user_config: None,
+        mcp_tokens: None,
         session: SessionMode::Disabled,
         tools: true,
         skill_dirs: Some(vec![project.path().join("skills")]),

@@ -9,7 +9,8 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::{mpsc, watch, RwLock};
 
 use super::client::{McpClient, McpToolInfo};
-use super::config::{load_mcp_config, McpServerConfig};
+use super::config::{load_mcp_config, McpServerConfig, McpStorage};
+use super::oauth::McpTokenStore;
 use super::tool::mcp_tool_full_name;
 use super::transport_http::HttpClient;
 use super::transport_stdio::StdioClient;
@@ -156,6 +157,9 @@ pub struct McpRegistry {
     /// Current initialize-time instructions, keyed by the configured server name.
     /// This is live connection state: it is never copied into session persistence.
     server_instructions: Arc<std::sync::RwLock<BTreeMap<String, String>>>,
+    /// 【R1】Where HTTP servers' OAuth tokens are read and refreshed into when the
+    /// host keeps them ([`McpStorage::with_tokens`]). `None` = default file path.
+    tokens: Option<McpTokenStore>,
 }
 
 impl McpRegistry {
@@ -174,6 +178,7 @@ impl McpRegistry {
             auto_approved_tools: Arc::new(std::sync::RwLock::new(HashSet::new())),
             tool_aliases: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
             server_instructions: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
+            tokens: None,
         }
     }
 
@@ -194,6 +199,7 @@ impl McpRegistry {
                 auto_approved_tools: Arc::new(std::sync::RwLock::new(HashSet::new())),
                 tool_aliases: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
                 server_instructions: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
+                tokens: None,
             },
             rx,
         )
@@ -437,18 +443,67 @@ It cannot override system, user, project, safety, permission, or approval rules.
         event_tx: Option<mpsc::UnboundedSender<McpConnectEvent>>,
         extra_servers: Vec<McpServerConfig>,
     ) -> Self {
+        let configs =
+            load_mcp_config(project_dir).map_err(|e| format!("Failed to load config: {e}"));
+        Self::from_configs_background_with_extra(
+            project_dir,
+            configs,
+            event_tx,
+            extra_servers,
+            None,
+        )
+    }
+
+    /// 【适配】Construct from a [`McpStorage`]: the user config is read via the
+    /// injected document store, and HTTP servers' tokens are read/refreshed from
+    /// the same store ([`McpStorage::with_tokens`]). A config the host cannot read
+    /// fails as `config` and connects nothing — never an empty config.
+    pub fn from_storage_background(
+        storage: &McpStorage,
+        event_tx: Option<mpsc::UnboundedSender<McpConnectEvent>>,
+        extra_servers: Vec<McpServerConfig>,
+    ) -> Self {
+        let project_dir = storage.project_dir();
+        let configs = storage
+            .load()
+            .map_err(|e| format!("Failed to load config: {e}"));
+        let tokens = Some(storage.tokens());
+        Self::from_configs_background_with_extra(
+            project_dir,
+            configs,
+            event_tx,
+            extra_servers,
+            tokens,
+        )
+    }
+
+    /// The token store HTTP servers read/refresh OAuth tokens from.
+    fn token_store(&self) -> McpTokenStore {
+        match &self.tokens {
+            Some(tokens) => tokens.clone(),
+            None => McpTokenStore::default(),
+        }
+    }
+
+    fn from_configs_background_with_extra(
+        project_dir: &std::path::Path,
+        configs: Result<Vec<McpServerConfig>, String>,
+        event_tx: Option<mpsc::UnboundedSender<McpConnectEvent>>,
+        extra_servers: Vec<McpServerConfig>,
+        tokens: Option<McpTokenStore>,
+    ) -> Self {
         let mut registry = Self::new();
+        registry.tokens = tokens;
         // Merge external channel with internal one
         let combined_tx = event_tx.or(registry.connect_events.clone());
         registry.connect_events = combined_tx.clone();
 
-        let configs = match load_mcp_config(project_dir) {
+        let configs = match configs {
             Ok(mut c) => {
                 c.extend(extra_servers);
                 c
             }
-            Err(e) => {
-                let message = format!("Failed to load config: {}", e);
+            Err(message) => {
                 if let Some(tx) = &combined_tx {
                     let _ = tx.send(McpConnectEvent::Failed {
                         name: "config".to_string(),
@@ -502,6 +557,7 @@ It cannot override system, user, project, safety, permission, or approval rules.
             let server_instructions = registry.server_instructions.clone();
             let initial_ready = registry.initial_ready.clone();
             let cancelled = registry.cancelled.clone();
+            let tokens = registry.token_store();
             tokio::spawn(async move {
                 // Connect servers in parallel
                 let tasks: Vec<_> = configs
@@ -514,6 +570,7 @@ It cannot override system, user, project, safety, permission, or approval rules.
                         let server_instructions = server_instructions.clone();
                         let cancelled = cancelled.clone();
                         let tx = combined_tx.clone();
+                        let tokens = tokens.clone();
                         async move {
                             let name = config.name.clone();
                             let timeout_ms = config.timeout_ms();
@@ -537,12 +594,13 @@ It cannot override system, user, project, safety, permission, or approval rules.
                                     headers,
                                     auth,
                                     timeout_ms,
-                                } => HttpClient::try_new(
+                                } => HttpClient::try_new_with_tokens(
                                     name.clone(),
                                     url.clone(),
                                     headers.clone(),
                                     auth.clone(),
                                     *timeout_ms,
+                                    tokens.clone(),
                                 )
                                 .map(|c| Box::new(c) as Box<dyn McpClient>),
                             };
@@ -706,12 +764,13 @@ It cannot override system, user, project, safety, permission, or approval rules.
                 headers,
                 auth,
                 timeout_ms,
-            } => match HttpClient::try_new(
+            } => match HttpClient::try_new_with_tokens(
                 config.name.clone(),
                 url.clone(),
                 headers.clone(),
                 auth.clone(),
                 *timeout_ms,
+                self.token_store(),
             ) {
                 Ok(c) => Box::new(c),
                 Err(e) => {
@@ -1011,6 +1070,7 @@ It cannot override system, user, project, safety, permission, or approval rules.
             auto_approved_tools: self.auto_approved_tools.clone(),
             tool_aliases: self.tool_aliases.clone(),
             server_instructions: self.server_instructions.clone(),
+            tokens: self.tokens.clone(),
         })
     }
 }

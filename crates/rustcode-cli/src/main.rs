@@ -4221,6 +4221,8 @@ pub(crate) async fn spawn_native_cli_runtime(
         .map(|c| rustcode_coding::parts::resolve_external_subagents(&c.subagent, true))
         .unwrap_or_default();
     let prepare = rustcode_coding::PrepareOptions {
+        mcp_user_config: None,
+        mcp_tokens: None,
         subagents: rustcode_coding::SubagentPolicy::Enabled,
         session,
         tools: !no_tools,

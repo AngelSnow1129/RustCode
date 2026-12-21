@@ -219,6 +219,8 @@ pub async fn code(args: CodeArgs) -> Result<()> {
         rustcode_coding::parts::resolve_external_subagents(&loaded_config.subagent, true);
 
     let opts = PrepareOptions {
+        mcp_user_config: None,
+        mcp_tokens: None,
         subagents: rustcode_coding::SubagentPolicy::Enabled,
         session,
         tools: true,

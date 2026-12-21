@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context, Result};
@@ -100,9 +101,21 @@ struct AuthorizationServerMetadata {
     _scopes_supported: Vec<String>,
 }
 
+/// Where MCP servers' OAuth tokens are kept: `mcp_auth.toml` in the user tree, or
+/// a document the host keeps ([`McpTokenStore::hosted`]) — the same TOML either way.
+#[derive(Clone, Debug)]
 pub struct McpTokenStore {
-    path: PathBuf,
+    backing: TokenBacking,
 }
+
+#[derive(Clone, Debug)]
+enum TokenBacking {
+    File(PathBuf),
+    Hosted(Arc<dyn rustcode_config::DocumentStore>),
+}
+
+/// How a host-kept token document is named in an error.
+const HOSTED_TOKENS: &str = "the MCP OAuth tokens the host keeps";
 
 impl Default for McpTokenStore {
     fn default() -> Self {
@@ -116,40 +129,99 @@ impl McpTokenStore {
     }
 
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            backing: TokenBacking::File(path),
+        }
+    }
+
+    /// Tokens the host keeps — encrypted, say — in the format `mcp_auth.toml` has.
+    /// Every save and delete is one `update`, so two refreshes at once each keep
+    /// the other's token.
+    pub fn hosted(store: Arc<dyn rustcode_config::DocumentStore>) -> Self {
+        Self {
+            backing: TokenBacking::Hosted(store),
+        }
     }
 
     pub fn load_token(&self, server_name: &str) -> Result<Option<McpOAuthToken>> {
-        Ok(self.load_file()?.servers.remove(server_name))
+        match &self.backing {
+            TokenBacking::File(path) => Ok(load_auth_file(path)?.servers.remove(server_name)),
+            TokenBacking::Hosted(store) => {
+                let text = store
+                    .read()
+                    .with_context(|| format!("Failed to read {HOSTED_TOKENS}"))?;
+                Ok(parse_hosted_tokens(text.as_deref())?
+                    .servers
+                    .remove(server_name))
+            }
+        }
     }
 
     pub fn save_token(&self, server_name: &str, token: McpOAuthToken) -> Result<()> {
-        let mut file = self.load_file()?;
-        file.servers.insert(server_name.to_string(), token);
-        self.save_file(&file)
+        match &self.backing {
+            TokenBacking::File(path) => {
+                let mut file = load_auth_file(path)?;
+                file.servers.insert(server_name.to_string(), token);
+                save_auth_file(path, &file)
+            }
+            TokenBacking::Hosted(store) => {
+                let mut token = Some(token);
+                store.update(&mut |text| {
+                    let mut file = parse_hosted_tokens(text)?;
+                    if let Some(token) = token.take() {
+                        file.servers.insert(server_name.to_string(), token);
+                    }
+                    Ok(Some(serialize_tokens(&file)?))
+                })
+            }
+        }
     }
 
     pub fn delete_token(&self, server_name: &str) -> Result<bool> {
-        let mut file = self.load_file()?;
-        let removed = file.servers.remove(server_name).is_some();
-        self.save_file(&file)?;
-        Ok(removed)
-    }
-
-    fn load_file(&self) -> Result<McpAuthFile> {
-        if !self.path.exists() {
-            return Ok(McpAuthFile::default());
+        match &self.backing {
+            TokenBacking::File(path) => {
+                let mut file = load_auth_file(path)?;
+                let removed = file.servers.remove(server_name).is_some();
+                save_auth_file(path, &file)?;
+                Ok(removed)
+            }
+            TokenBacking::Hosted(store) => {
+                let mut removed = false;
+                store.update(&mut |text| {
+                    let mut file = parse_hosted_tokens(text)?;
+                    removed = file.servers.remove(server_name).is_some();
+                    Ok(Some(serialize_tokens(&file)?))
+                })?;
+                Ok(removed)
+            }
         }
-        let text = std::fs::read_to_string(&self.path)
-            .with_context(|| format!("Failed to read {}", self.path.display()))?;
-        toml::from_str(&text).with_context(|| format!("Invalid {}", self.path.display()))
     }
+}
 
-    fn save_file(&self, file: &McpAuthFile) -> Result<()> {
-        let text = toml::to_string_pretty(file).context("Failed to serialize MCP auth")?;
-        crate::fs::atomic_write(&self.path, text.as_bytes(), 0o600)
-            .with_context(|| format!("Failed to write {}", self.path.display()))
+fn load_auth_file(path: &Path) -> Result<McpAuthFile> {
+    if !path.exists() {
+        return Ok(McpAuthFile::default());
     }
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("Invalid {}", path.display()))
+}
+
+fn save_auth_file(path: &Path, file: &McpAuthFile) -> Result<()> {
+    let text = serialize_tokens(file)?;
+    crate::fs::atomic_write(path, text.as_bytes(), 0o600)
+        .with_context(|| format!("Failed to write {}", path.display()))
+}
+
+fn parse_hosted_tokens(text: Option<&str>) -> Result<McpAuthFile> {
+    match text {
+        None => Ok(McpAuthFile::default()),
+        Some(text) => toml::from_str(text).with_context(|| format!("Invalid {HOSTED_TOKENS}")),
+    }
+}
+
+fn serialize_tokens(file: &McpAuthFile) -> Result<String> {
+    toml::to_string_pretty(file).context("Failed to serialize MCP auth")
 }
 
 pub fn token_is_expired(token: &McpOAuthToken) -> bool {
@@ -159,8 +231,27 @@ pub fn token_is_expired(token: &McpOAuthToken) -> bool {
     now_unix() + 60 >= expires_at
 }
 
-/// Refresh an expired MCP OAuth token when refresh metadata is available.
+/// Refresh an expired token and write it back to the default file store.
 pub fn refresh_mcp_oauth_token(server_name: &str, token: &McpOAuthToken) -> Result<McpOAuthToken> {
+    refresh_mcp_oauth_token_with(server_name, token, &McpTokenStore::default())
+}
+
+/// 【R1】Refresh an expired token and write it back to the injected store (a
+/// host-kept document may be backing it). Refresh-write failure is an error; the
+/// old token is never reused as a fallback.
+pub fn refresh_mcp_oauth_token_saving_to(
+    server_name: &str,
+    token: &McpOAuthToken,
+    tokens: &McpTokenStore,
+) -> Result<McpOAuthToken> {
+    refresh_mcp_oauth_token_with(server_name, token, tokens)
+}
+
+fn refresh_mcp_oauth_token_with(
+    server_name: &str,
+    token: &McpOAuthToken,
+    tokens: &McpTokenStore,
+) -> Result<McpOAuthToken> {
     let Some(refresh_token) = token.refresh_token.as_deref() else {
         bail!(
             "{}",
@@ -237,13 +328,24 @@ pub fn refresh_mcp_oauth_token(server_name: &str, token: &McpOAuthToken) -> Resu
     if new_token.refresh_token.is_none() {
         new_token.refresh_token = token.refresh_token.clone();
     }
-    McpTokenStore::default().save_token(server_name, new_token.clone())?;
+    tokens.save_token(server_name, new_token.clone())?;
     Ok(new_token)
 }
 
+/// Login to an MCP OAuth server, saving the token via the default file store.
 pub fn login_mcp_oauth(
     server: &McpServerConfig,
     opts: McpOAuthLoginOptions,
+) -> Result<McpOAuthToken> {
+    login_mcp_oauth_saving_to(server, opts, &McpTokenStore::default())
+}
+
+/// 【适配】Local has no `user_dir`/`announce`/`stop`; the saved-to variant takes
+/// only the injected token store. The final token is saved via `tokens`.
+pub fn login_mcp_oauth_saving_to(
+    server: &McpServerConfig,
+    opts: McpOAuthLoginOptions,
+    tokens: &McpTokenStore,
 ) -> Result<McpOAuthToken> {
     let (url, auth) = match &server.config {
         McpTransportConfig::Http {
@@ -268,7 +370,7 @@ pub fn login_mcp_oauth(
         && opts.client_id.is_some()
     {
         let client_secret_env = opts.client_secret_env.or(auth.client_secret_env.clone());
-        return login_github_oauth(
+        return login_github_oauth_with_tokens(
             &server.name,
             opts.client_id.as_deref().unwrap_or_default(),
             client_secret_env.as_deref(),
@@ -277,6 +379,7 @@ pub fn login_mcp_oauth(
             } else {
                 &opts.scopes
             },
+            tokens,
         );
     }
 
@@ -381,15 +484,32 @@ pub fn login_mcp_oauth(
         client_secret_env,
         Some(discovered.metadata.token_endpoint),
     );
-    McpTokenStore::default().save_token(&server.name, token.clone())?;
+    tokens.save_token(&server.name, token.clone())?;
     Ok(token)
 }
 
+/// Login to GitHub MCP OAuth, saving via the default file store.
 pub fn login_github_oauth(
     server_name: &str,
     client_id: &str,
     client_secret_env: Option<&str>,
     scopes: &[String],
+) -> Result<McpOAuthToken> {
+    login_github_oauth_with_tokens(
+        server_name,
+        client_id,
+        client_secret_env,
+        scopes,
+        &McpTokenStore::default(),
+    )
+}
+
+fn login_github_oauth_with_tokens(
+    server_name: &str,
+    client_id: &str,
+    client_secret_env: Option<&str>,
+    scopes: &[String],
+    tokens: &McpTokenStore,
 ) -> Result<McpOAuthToken> {
     if client_id.trim().is_empty() {
         bail!("{}", t(Msg::McpGithubClientIdRequired));
@@ -465,7 +585,7 @@ pub fn login_github_oauth(
         Some(client_secret_env.to_string()),
         Some(GITHUB_TOKEN_URL.to_string()),
     );
-    McpTokenStore::default().save_token(server_name, token.clone())?;
+    tokens.save_token(server_name, token.clone())?;
     Ok(token)
 }
 

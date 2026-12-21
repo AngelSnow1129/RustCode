@@ -9202,6 +9202,8 @@ mod tests {
         CodingRuntimeStart {
             agent: CodingAgentConfig::new("key", "https://example.test/v1", "test", "."),
             prepare: PrepareOptions {
+                mcp_user_config: None,
+                mcp_tokens: None,
                 request_user_input: true,
                 session: crate::SessionMode::Disabled,
                 tools: true,

@@ -76,6 +76,8 @@ pub async fn spawn_session(
     CodingRuntime::start(CodingRuntimeStart {
         agent: cfg,
         prepare: PrepareOptions {
+            mcp_user_config: None,
+            mcp_tokens: None,
             session,
             tools: true,
             subagents: rustcode_coding::SubagentPolicy::Enabled,

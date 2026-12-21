@@ -153,6 +153,8 @@ async fn start_native_runtime_with_session_bootstrap(
         other => (other, None),
     };
     let prepare = PrepareOptions {
+        mcp_user_config: None,
+        mcp_tokens: None,
         subagents: rustcode_coding::SubagentPolicy::Enabled,
         request_user_input: true,
         session,

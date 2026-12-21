@@ -28,6 +28,8 @@ async fn always_allow_grants_survive_reassembly() {
     cfg.stream_timeout = Duration::from_secs(5);
     cfg.request_timeout = Some(Duration::from_secs(5));
     let opts = PrepareOptions {
+        mcp_user_config: None,
+        mcp_tokens: None,
         session: SessionMode::Disabled,
         tools: true,
         skill_dirs: Some(vec![project.path().join("skills")]),

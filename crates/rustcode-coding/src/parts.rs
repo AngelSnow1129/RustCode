@@ -155,6 +155,11 @@ pub struct PrepareOptions {
     pub request_user_input: bool,
     /// Provider-specific quota source supplied by the host. `None` keeps 429 handling generic.
     pub rate_limit_source: Option<Arc<dyn RateLimitWindowSource>>,
+    /// User-level MCP config (`mcp.json`) kept by the embedding host instead of
+    /// written as a plain text file. `None` = existing file semantics.
+    pub mcp_user_config: Option<Arc<dyn rustcode_config::DocumentStore>>,
+    /// MCP OAuth tokens (`mcp_auth.toml`) kept by the host. `None` = existing file semantics.
+    pub mcp_tokens: Option<Arc<dyn rustcode_config::DocumentStore>>,
 }
 
 impl Default for PrepareOptions {
@@ -173,8 +178,27 @@ impl Default for PrepareOptions {
             subagents: SubagentPolicy::Disabled,
             request_user_input: true,
             rate_limit_source: None,
+            mcp_user_config: None,
+            mcp_tokens: None,
         }
     }
+}
+
+/// The single construction point for the host MCP document view. The project dir
+/// is `cfg.working_dir`; the user dir is the global config dir (local semantics,
+/// byte-equivalent to the free functions when no store is injected).
+pub(crate) fn mcp_storage(
+    cfg: &CodingAgentConfig,
+    opts: &PrepareOptions,
+) -> rustcode_capabilities::mcp::McpStorage {
+    let mut storage = rustcode_capabilities::mcp::McpStorage::for_project(cfg.working_dir.clone());
+    if let Some(store) = &opts.mcp_user_config {
+        storage = storage.with_user_config(store.clone());
+    }
+    if let Some(store) = &opts.mcp_tokens {
+        storage = storage.with_tokens(store.clone());
+    }
+    storage
 }
 
 /// Convert `[[subagent.external]]` config entries into resolved
@@ -977,8 +1001,8 @@ async fn prepare_with_plugin_hooks_reusing_lease(
     let (mcp_registry, mcp_connect_rx) = if opts.tools && opts.mcp {
         let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
         (
-            Some(Arc::new(McpRegistry::from_config_background_with_extra(
-                &cfg.working_dir,
+            Some(Arc::new(McpRegistry::from_storage_background(
+                &mcp_storage(cfg, &opts),
                 Some(event_tx),
                 opts.extra_mcp_servers.clone(),
             ))),
@@ -2810,6 +2834,8 @@ mod tests {
         .unwrap();
         let cfg = CodingAgentConfig::new("k", "http://localhost", "m", project.path());
         let opts = PrepareOptions {
+            mcp_user_config: None,
+            mcp_tokens: None,
             session: SessionMode::Disabled,
             tools: true,
             skill_dirs: Some(vec![]),
@@ -2882,6 +2908,8 @@ mod tests {
     /// connect, no session/skill/home scans) so the test only exercises CC-hook wiring.
     fn io_free_opts() -> PrepareOptions {
         PrepareOptions {
+            mcp_user_config: None,
+            mcp_tokens: None,
             session: SessionMode::Disabled,
             tools: true,
             skill_dirs: Some(vec![]),
