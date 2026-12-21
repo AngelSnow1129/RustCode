@@ -892,3 +892,122 @@ mod session_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod oauth_token_tests {
+    use super::*;
+    use crate::mcp::oauth::McpTokenStore;
+    use crate::mcp::McpOAuthConfig;
+    use rustcode_config::{DocumentResult, DocumentStore};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    /// A host-kept token document; `update` is the only writer.
+    #[derive(Debug, Default)]
+    struct Sealed {
+        stored: Mutex<Option<String>>,
+    }
+
+    impl DocumentStore for Sealed {
+        fn read(&self) -> DocumentResult<Option<String>> {
+            Ok(self.stored.lock().unwrap().clone())
+        }
+        fn update(
+            &self,
+            edit: &mut dyn FnMut(Option<&str>) -> DocumentResult<Option<String>>,
+        ) -> DocumentResult<()> {
+            let mut stored = self.stored.lock().unwrap();
+            let next = edit(stored.as_deref())?;
+            *stored = next;
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailingStore(String);
+
+    impl DocumentStore for FailingStore {
+        fn read(&self) -> DocumentResult<Option<String>> {
+            Ok(Some(expired_token_doc(&self.0)))
+        }
+        fn update(
+            &self,
+            _: &mut dyn FnMut(Option<&str>) -> DocumentResult<Option<String>>,
+        ) -> DocumentResult<()> {
+            Err(std::io::Error::other("host store unavailable").into())
+        }
+    }
+
+    fn expired_token_doc(endpoint: &str) -> String {
+        format!(
+            "[servers.test]\nprovider = \"p\"\ntoken_type = \"Bearer\"\naccess_token = \"old\"\nrefresh_token = \"r\"\nexpires_at = -1\nclient_id = \"cid\"\ntoken_endpoint = \"{endpoint}\"\nscopes = []\n"
+        )
+    }
+
+    /// A one-shot token endpoint: replies with a fresh access token.
+    fn spawn_token_endpoint() -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"access_token":"fresh","token_type":"Bearer"}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        (format!("http://{addr}/token"), handle)
+    }
+
+    fn client_with(store: McpTokenStore) -> HttpClient {
+        HttpClient::try_new_with_tokens(
+            "test".to_string(),
+            "http://127.0.0.1:9/mcp".to_string(),
+            BTreeMap::new(),
+            Some(McpHttpAuthConfig::OAuth(McpOAuthConfig::default())),
+            None,
+            store,
+        )
+        .expect("client builds")
+    }
+
+    /// §14 R1: the HTTP transport reads the token from the injected store, and
+    /// an expired token is refreshed and written back to that SAME store.
+    #[test]
+    fn http_runtime_reads_and_refreshes_token_through_the_host_store() {
+        let (endpoint, server) = spawn_token_endpoint();
+        let doc = Sealed {
+            stored: Mutex::new(Some(expired_token_doc(&endpoint))),
+        };
+        let store = McpTokenStore::hosted(Arc::new(doc));
+        let client = client_with(store.clone());
+
+        let token = client.load_oauth_token().expect("refresh succeeds");
+        assert_eq!(token.as_deref(), Some("fresh"));
+
+        let token = store.load_token("test").unwrap().unwrap();
+        assert_eq!(token.access_token, "fresh", "refreshed token written back");
+        assert_eq!(
+            token.refresh_token.as_deref(),
+            Some("r"),
+            "old refresh token kept"
+        );
+        server.join().unwrap();
+    }
+
+    /// §14 R1: a refresh-write failure is an error, never the stale token.
+    #[test]
+    fn refresh_write_failure_never_falls_back_to_the_old_token() {
+        let (endpoint, server) = spawn_token_endpoint();
+        let store = McpTokenStore::hosted(Arc::new(FailingStore(endpoint)));
+        let client = client_with(store);
+        let err = format!("{:#}", client.load_oauth_token().unwrap_err());
+        assert!(err.contains("host store unavailable"), "{err}");
+        server.join().unwrap();
+    }
+}

@@ -516,6 +516,18 @@ fn read_config_text(path: &Path) -> Result<String> {
         .with_context(|| format!("Failed to read MCP config from {}", path.display()))
 }
 
+/// File-side rewrite read: refuse JSONC comments with the localized message
+/// before the text transform re-checks them (the text transform names its own
+/// origin, so a host-kept document keeps its English `GIVEN_TEXT` error).
+fn read_config_text_for_rewrite(path: &Path) -> Result<String> {
+    let text = read_config_text(path)?;
+    if has_json_comments(&text) {
+        let path = path.display().to_string();
+        bail!("{}", t(Msg::McpCfgCommentsWouldDelete { path: &path }));
+    }
+    Ok(text)
+}
+
 /// Parse config text that is about to be rewritten. Refuse JSONC comments rather
 /// than silently deleting them on serialise; `origin` names the source in errors.
 fn json_for_rewrite(text: &str, origin: &dyn std::fmt::Display) -> Result<Value> {
@@ -675,7 +687,7 @@ pub fn merge_stdio_mcp_server_into_json_file(
 ) -> Result<()> {
     check_stdio_entry(server_key, program)?;
     let existing = if path.exists() {
-        Some(read_config_text(path)?)
+        Some(read_config_text_for_rewrite(path)?)
     } else {
         None
     };
@@ -764,7 +776,7 @@ pub fn merge_http_oauth_mcp_server_into_json_file(
 ) -> Result<()> {
     check_http_oauth_entry(server_key, url, provider)?;
     let existing = if path.exists() {
-        Some(read_config_text(path)?)
+        Some(read_config_text_for_rewrite(path)?)
     } else {
         None
     };
@@ -955,7 +967,7 @@ fn file_defines_server(path: &Path, server: &str) -> bool {
 
 fn write_auto_approved_tool(target: &Path, server: &str, tool: &str) -> Result<()> {
     let existing = if target.exists() {
-        Some(read_config_text(target)?)
+        Some(read_config_text_for_rewrite(target)?)
     } else {
         None
     };
@@ -1031,7 +1043,7 @@ pub fn set_mcp_server_disabled_in_json_file(
     if server_key.is_empty() {
         bail!("MCP server name must not be empty");
     }
-    let text = read_config_text(path)?;
+    let text = read_config_text_for_rewrite(path)?;
     let out = with_server_disabled(&text, server_key, disabled, &path.display())?;
     std::fs::write(path, out)
         .with_context(|| format!("Failed to write MCP config to {}", path.display()))?;
