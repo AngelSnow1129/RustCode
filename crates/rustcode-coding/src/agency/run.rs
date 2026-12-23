@@ -8,9 +8,11 @@
 //! 2. plans the task graph and checks it against the granted permission tier,
 //! 3. emits `delegate` envelopes (parameters only, never executes a tool),
 //! 4. folds the gate decision and observes feedback / optimization candidates,
-//! 5. when capabilities are missing, classifies each gap's strategy so a
-//!    caller can drive the auto-create loop (`Reuse → … → Synthesize →
-//!    Escalate`). Actual synthesis/validation live in the capabilities crate.
+//! 5. when capabilities are missing, disposes each gap through the auto-create
+//!    loop (`Reuse → … → Synthesize → Escalate`): `Synthesize` gaps produce a
+//!    deterministic `AgentSpec` candidate checked by all six V1-V6 gates and
+//!    carrying provenance. All synthesis/validation live in the capabilities
+//!    crate; this module only wires them together and emits data.
 //!
 //! This is still **pure**: it returns data. The driver (main session) remains
 //! the only executor, which keeps the "dispatch produces envelopes only"
@@ -19,9 +21,16 @@
 //! policy in the capabilities crate.
 
 use rustcode_capabilities::agency::{
-    built_in_capabilities, BuiltinCapabilityRegistry, BuiltinTeamRegistry, CapabilityRegistry,
-    CoverageReport, TeamRegistry,
+    built_in_capabilities, choose_strategy,
+    synthesize::{
+        build_provenance, synthesize, template_for, Provenance, READ_ONLY_TEMPLATE,
+        SCOPED_WRITE_TEMPLATE, SHELL_TEMPLATE,
+    },
+    validation::{validate, ValidationContext, ValidationReport},
+    AgentSpec, BuiltinCapabilityRegistry, BuiltinTeamRegistry, CapabilityGap, CapabilityRegistry,
+    CoverageReport, Strategy, TeamRegistry,
 };
+use serde::{Deserialize, Serialize};
 
 use super::{
     plan, DeterministicOrchestrator, Feedback, GateDecision, Orchestrator, PermissionTier,
@@ -44,8 +53,100 @@ pub struct AgencyRun {
     pub feedback: Feedback,
     /// Capability gap coverage for the requested capabilities.
     pub coverage: CoverageReport,
+    /// Per-gap disposition and (when admitted) synthesized candidate.
+    pub dispositions: Vec<GapDisposition>,
     /// Whether the intent resolved to a known team.
     pub enabled: bool,
+}
+
+/// A deterministic candidate produced for a `Strategy::Synthesize` gap.
+/// Candidates are DATA ONLY: nothing is admitted into any registry here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SynthesizedCandidate {
+    pub spec: AgentSpec,
+    pub provenance: Provenance,
+    pub validation: ValidationReport,
+}
+
+/// How one capability gap is disposed of, in strict preference order
+/// (Reuse → Extend → Specialize → Synthesize → Escalate).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GapDisposition {
+    pub gap: CapabilityGap,
+    pub strategy: Strategy,
+    /// Present only when `strategy == Synthesize` and all six V1-V6 gates pass.
+    pub candidate: Option<SynthesizedCandidate>,
+}
+
+/// Drive the auto-create loop for every gap in `coverage` without touching any
+/// registry, executing tools, or calling an LLM.
+///
+/// For `Strategy::Synthesize`, the candidate is validated against the union of
+/// the frozen synthesis templates' tools and the *post-create* capability set
+/// (built-ins plus the gap's own capability id): synthesis is precisely the act
+/// of proposing a new capability, so validating against only already-registered
+/// capabilities would reject every missing capability by construction.
+/// Permission, boundary and schema gates stay fail-closed; a rejected candidate
+/// yields `candidate: None` rather than a weaker spec.
+pub fn dispose_gaps(
+    coverage: &CoverageReport,
+    granted_tier: PermissionTier,
+) -> Vec<GapDisposition> {
+    let allowed_tools: Vec<String> = [&READ_ONLY_TEMPLATE, &SCOPED_WRITE_TEMPLATE, &SHELL_TEMPLATE]
+        .into_iter()
+        .flat_map(|template| template.tools.iter().copied())
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let base_capabilities: Vec<String> = built_in_capabilities()
+        .iter()
+        .map(|module| module.id.clone())
+        .collect();
+
+    coverage
+        .gaps
+        .iter()
+        .map(|gap| {
+            let strategy = choose_strategy(gap, granted_tier);
+            let candidate = if strategy == Strategy::Synthesize {
+                let template = template_for(gap.req.tier_required);
+                synthesize(&gap.req, template).ok().and_then(|spec| {
+                    let mut allowed_capabilities = base_capabilities.clone();
+                    allowed_capabilities.push(gap.req.id.clone());
+                    let validation = validate(
+                        &spec,
+                        &ValidationContext {
+                            granted_tier,
+                            allowed_tools: &allowed_tools,
+                            allowed_capabilities: &allowed_capabilities,
+                        },
+                    );
+                    validation.passed.then(|| {
+                        let provenance = build_provenance(
+                            &format!("auto-create:{}", gap.req.id),
+                            "template-v1",
+                            &spec.success_criteria,
+                            None,
+                            validation.clone(),
+                        );
+                        SynthesizedCandidate {
+                            spec,
+                            provenance,
+                            validation,
+                        }
+                    })
+                })
+            } else {
+                None
+            };
+            GapDisposition {
+                gap: gap.clone(),
+                strategy,
+                candidate,
+            }
+        })
+        .collect()
 }
 
 /// Error when a run exceeds the granted permission ceiling. Fail closed:
@@ -97,6 +198,7 @@ pub fn run(
         })
         .collect();
     let coverage = CoverageReport::from_gaps(reqs.len(), capability_registry.coverage(&reqs));
+    let dispositions = dispose_gaps(&coverage, granted_tier);
 
     Ok(AgencyRun {
         team_id: Some(team.id),
@@ -105,6 +207,7 @@ pub fn run(
         gate,
         feedback,
         coverage,
+        dispositions,
         enabled: true,
     })
 }
@@ -128,6 +231,7 @@ pub fn disabled_run() -> AgencyRun {
         },
         feedback: Feedback::default(),
         coverage: CoverageReport::default(),
+        dispositions: Vec::new(),
         enabled: false,
     }
 }
@@ -190,5 +294,155 @@ mod tests {
         assert!(!out.enabled);
         assert!(out.envelopes.is_empty());
         assert!(out.team_id.is_none());
+        assert!(out.dispositions.is_empty());
+    }
+
+    #[test]
+    fn dispose_gaps_synthesizes_and_validates_missing_capability() {
+        use rustcode_capabilities::agency::{CapabilityReq, GapKind};
+        let req = CapabilityReq::new(
+            "cap.brand-new",
+            PermissionTier::P1ScopedWrite,
+            &[] as &[&str],
+        );
+        let gap = CapabilityGap {
+            req: req.clone(),
+            kind: GapKind::Missing,
+            best_match: None,
+        };
+        let report = CoverageReport::from_gaps(1, vec![gap]);
+        let before = built_in_capabilities().len();
+
+        let dispositions = dispose_gaps(&report, PermissionTier::P2Shell);
+        assert_eq!(dispositions.len(), 1);
+        let d = &dispositions[0];
+        assert_eq!(d.gap, report.gaps[0]);
+        assert_eq!(d.strategy, Strategy::Synthesize);
+        let candidate = d
+            .candidate
+            .as_ref()
+            .expect("missing capability must synthesize");
+        assert!(
+            candidate.validation.passed,
+            "{:?}",
+            candidate.validation.gates
+        );
+        assert_eq!(candidate.validation.gates.len(), 6);
+        assert_eq!(candidate.spec.tier, PermissionTier::P1ScopedWrite);
+        assert_eq!(candidate.spec.capabilities, vec![req.id.clone()]);
+        assert!(!candidate.spec.tools.contains(&"bash".to_string()));
+        assert_eq!(candidate.provenance.task_id, "auto-create:cap.brand-new");
+        assert_eq!(candidate.provenance.prompt_hash.len(), 16);
+        assert_eq!(candidate.provenance.validation, candidate.validation);
+
+        // Pure data: no registry mutation.
+        assert_eq!(built_in_capabilities().len(), before);
+        assert!(!built_in_capabilities().iter().any(|m| m.id == req.id));
+    }
+
+    #[test]
+    fn dispose_gaps_escalates_unsafe_or_over_grant_without_candidate() {
+        use rustcode_capabilities::agency::{CapabilityReq, GapKind};
+        let req = |id: &str, tier| CapabilityReq::new(id, tier, &[] as &[&str]);
+        let gap = |req, kind| CapabilityGap {
+            req,
+            kind,
+            best_match: None,
+        };
+        let cases = vec![
+            (
+                gap(
+                    req("cap.cred", PermissionTier::P4Credential),
+                    GapKind::Missing,
+                ),
+                PermissionTier::P4Credential,
+            ),
+            (
+                gap(req("cap.net", PermissionTier::P3Network), GapKind::Missing),
+                PermissionTier::P4Credential,
+            ),
+            (
+                gap(req("cap.shell", PermissionTier::P2Shell), GapKind::Missing),
+                PermissionTier::P1ScopedWrite,
+            ),
+            (
+                gap(req("cap.ok", PermissionTier::P0Read), GapKind::Conflicting),
+                PermissionTier::P2Shell,
+            ),
+            (
+                gap(
+                    req("cap.ok", PermissionTier::P0Read),
+                    GapKind::PermissionBlocked,
+                ),
+                PermissionTier::P2Shell,
+            ),
+        ];
+        for (gap, grant) in cases {
+            let report = CoverageReport::from_gaps(1, vec![gap.clone()]);
+            let dispositions = dispose_gaps(&report, grant);
+            assert_eq!(dispositions.len(), 1);
+            assert_eq!(
+                dispositions[0].strategy,
+                Strategy::Escalate,
+                "gap {}",
+                gap.req.id
+            );
+            assert!(
+                dispositions[0].candidate.is_none(),
+                "escalated gap must not synthesize"
+            );
+        }
+    }
+
+    #[test]
+    fn dispose_gaps_respects_grant_ceiling_for_admitted_candidate() {
+        use rustcode_capabilities::agency::{CapabilityReq, GapKind};
+        let req = CapabilityReq::new("cap.read", PermissionTier::P0Read, &[] as &[&str]);
+        let report = CoverageReport::from_gaps(
+            1,
+            vec![CapabilityGap {
+                req,
+                kind: GapKind::Missing,
+                best_match: None,
+            }],
+        );
+        let dispositions = dispose_gaps(&report, PermissionTier::P0Read);
+        let candidate = dispositions[0]
+            .candidate
+            .as_ref()
+            .expect("P0 gap within P0 grant must synthesize");
+        assert_eq!(dispositions[0].strategy, Strategy::Synthesize);
+        assert_eq!(candidate.spec.tier, PermissionTier::P0Read);
+        assert_eq!(
+            candidate.spec.tools,
+            vec![
+                "read_file".to_string(),
+                "grep".to_string(),
+                "glob".to_string(),
+                "list_directory".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn run_attaches_dispositions_for_gaps() {
+        let out = run(
+            "build a fullstack web app",
+            PermissionTier::P2Shell,
+            &["never-registered".to_string()],
+        )
+        .expect("fullstack intent must resolve");
+        assert_eq!(out.dispositions.len(), 1);
+        assert_eq!(out.dispositions[0].strategy, Strategy::Synthesize);
+        let candidate = out.dispositions[0]
+            .candidate
+            .as_ref()
+            .expect("unknown capability must produce a validated candidate");
+        assert!(candidate.validation.passed);
+        assert_eq!(
+            candidate.spec.capabilities,
+            vec!["never-registered".to_string()]
+        );
+        assert!(candidate.spec.tier <= PermissionTier::P2Shell);
     }
 }

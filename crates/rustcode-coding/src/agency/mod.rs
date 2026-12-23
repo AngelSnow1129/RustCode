@@ -26,7 +26,9 @@ pub use feedback::{CapabilityStat, Feedback, OptimizationCandidate};
 pub use gate::{GateCriterion, GateDecision, GateId, GateReport};
 pub use orchestrator::{DeterministicOrchestrator, InjectedOps, Orchestrator, TierViolation};
 pub use planner::{plan, CycleError, TaskGraph, TaskNode};
-pub use run::{disabled_run, run, AgencyRun, RunError};
+pub use run::{
+    disabled_run, dispose_gaps, run, AgencyRun, GapDisposition, RunError, SynthesizedCandidate,
+};
 
 #[cfg(test)]
 mod tests {

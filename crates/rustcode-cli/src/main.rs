@@ -5878,7 +5878,8 @@ async fn run_upgrade_cli(force: bool) -> Result<()> {
 /// Gated by `RUSTCODE_AGENCY=1` (same switch as the library surface): without
 /// it the command refuses rather than silently running. It prints the resolved
 /// team, the planned task graph, the delegate envelopes (parameters only, no
-/// execution) and the capability-gap coverage. Nothing is dispatched.
+/// execution), the capability-gap coverage and the per-gap dispositions /
+/// validated synthesis candidates. Nothing is dispatched or registered.
 fn run_agency_cli(intent: &str, capabilities: &[String], tier: &str) -> Result<()> {
     use rustcode_capabilities::agency::PermissionTier;
     use rustcode_coding::agency::{run, RunError};
@@ -5919,6 +5920,7 @@ fn run_agency_cli(intent: &str, capabilities: &[String], tier: &str) -> Result<(
                         "kind": format!("{:?}", g.kind),
                     })).collect::<Vec<_>>(),
                 },
+                "dispositions": out.dispositions,
             });
             println!("{}", serde_json::to_string_pretty(&payload)?);
             Ok(())
