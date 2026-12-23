@@ -33,7 +33,7 @@ lto = false
 codegen-units = 16
 
 [workspace.package]
-version = "6.2.4"
+version = "6.2.5"
 edition = "2021"
 license = "MIT"
 repository = "https://gitcode.com/SecLab/RustCode"

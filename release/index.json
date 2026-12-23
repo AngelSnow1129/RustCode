@@ -1,7 +1,8 @@
 {
-  "updated_at": "2026-12-20T10:45:12Z",
+  "updated_at": "2026-12-23T05:13:07Z",
   "ref": "dev",
   "versions": [
+    { "version": "v6.2.5", "targets": ["linux-arm64","linux-x64","windows-x64"] },
     { "version": "v6.2.4", "targets": ["linux-arm64","linux-x64","windows-x64"] },
     { "version": "v6.2.3", "targets": ["linux-arm64","linux-x64","windows-x64"] },
     { "version": "v6.2.1", "targets": ["linux-arm64","linux-x64","windows-x64"] },
