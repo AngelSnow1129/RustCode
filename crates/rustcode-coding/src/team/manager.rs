@@ -458,7 +458,7 @@ impl TeamRunManager {
             let manager = self.clone();
             let run = run_id.clone();
             let member = member_id.clone();
-            let semaphore = if task.permission == TeamPermission::Worker {
+            let semaphore = if task.permission.is_worker_like() {
                 Arc::clone(&worker_sem)
             } else {
                 Arc::clone(&explore_sem)

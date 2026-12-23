@@ -877,9 +877,22 @@ async fn prepare_with_plugin_hooks_reusing_lease(
             let tools = Arc::new(move |permission| {
                 let mut names: Vec<&str> = match permission {
                     TeamPermission::Explore => vec!["read_file", "grep", "glob", "list_directory"],
-                    // Bash is intentionally absent. DenyTeamBash remains a second
-                    // fail-closed gate if this registry is broadened later.
+                    // Worker is scoped-write only; Bash is intentionally absent and
+                    // DenyTeamBash remains a second fail-closed gate.
                     TeamPermission::Worker => vec![
+                        "read_file",
+                        "edit_file",
+                        "write_file",
+                        "grep",
+                        "glob",
+                        "search_replace",
+                        "list_directory",
+                    ],
+                    // Shell inherits the parent's full permission: whole workspace
+                    // plus Bash. Credential/sensitive-path gates stay mounted in
+                    // the runner regardless, so this is not an unguarded shell.
+                    TeamPermission::Shell => vec![
+                        "bash",
                         "read_file",
                         "edit_file",
                         "write_file",

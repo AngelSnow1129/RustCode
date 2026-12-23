@@ -102,6 +102,14 @@ fn default_agents() -> Vec<AgentSpec> {
             &["reverse-static", "reverse-refactor"],
         ),
         agent("data-engineer", PermissionTier::P0Read, &["data-pipeline"]),
+        // Shell-lane operator: inherits the parent's full permission (whole
+        // workspace + Bash) for build/verify/install/command work. Capabilities
+        // are reused from the existing catalogue; no new module is introduced.
+        agent(
+            "shell-operator",
+            PermissionTier::P2Shell,
+            &["test-design", "debug-repro", "security-review"],
+        ),
     ]
 }
 
@@ -336,7 +344,16 @@ type TeamTemplate<'a> = (
 const TEAM_TEMPLATES: &[TeamTemplate<'static>] = &[
     (
         "team-fullstack",
-        &["fullstack", "full-stack", "frontend", "backend", "web app"],
+        &[
+            "fullstack",
+            "full-stack",
+            "frontend",
+            "backend",
+            "web app",
+            "全栈",
+            "前端",
+            "后端",
+        ],
         &["fullstack-dev", "analyst"],
         &[
             "fullstack-api-design",
@@ -348,28 +365,37 @@ const TEAM_TEMPLATES: &[TeamTemplate<'static>] = &[
     ),
     (
         "team-ctf",
-        &["ctf", "capture the flag", "exploit", "pwn"],
+        &["ctf", "capture the flag", "exploit", "pwn", "解题", "夺旗"],
         &["ctf-solver", "analyst"],
         &["ctf-recon", "ctf-exploit", "ctf-crypto"],
         Topology::Pipeline,
     ),
     (
         "team-reverse",
-        &["reverse", "binary", "decompil", "逆向", "反编译"],
+        &["reverse", "binary", "decompil", "逆向", "反编译", "二进制"],
         &["reverse-engineer", "rust-implementer"],
         &["reverse-static", "reverse-refactor"],
         Topology::Pipeline,
     ),
     (
         "team-data",
-        &["data pipeline", "etl", "data engineer", "ingest"],
+        &[
+            "data pipeline",
+            "etl",
+            "data engineer",
+            "ingest",
+            "数据",
+            "管道",
+        ],
         &["data-engineer", "analyst"],
         &["data-pipeline", "schema-validate"],
         Topology::Pipeline,
     ),
     (
         "team-security-review",
-        &["security", "audit", "threat", "taint", "secret"],
+        &[
+            "security", "audit", "threat", "taint", "secret", "安全", "审计", "渗透",
+        ],
         &["security-auditor", "analyst"],
         &[
             "threat-model",
@@ -381,14 +407,16 @@ const TEAM_TEMPLATES: &[TeamTemplate<'static>] = &[
     ),
     (
         "team-code-explore",
-        &["explore", "search", "locate", "find"],
+        &[
+            "explore", "search", "locate", "find", "搜索", "查找", "探索",
+        ],
         &["explorer"],
         &["code-search", "read-file", "grep", "glob"],
         Topology::Fanout,
     ),
     (
         "team-rust-delivery",
-        &["rust", "implement", "fix"],
+        &["rust", "implement", "fix", "实现", "修复", "重构"],
         &["rust-implementer", "analyst"],
         &["rust-async-review", "docs-write", "test-design"],
         Topology::Pipeline,
@@ -396,11 +424,35 @@ const TEAM_TEMPLATES: &[TeamTemplate<'static>] = &[
     (
         "team-analysis",
         &[
-            "analyz", "analysis", "design", "review", "doc", "perf", "debug",
+            "analyz", "analysis", "design", "review", "doc", "perf", "debug", "分析", "设计",
+            "性能",
         ],
         &["analyst"],
         &["design-doc", "perf-profile", "test-design", "debug-repro"],
         Topology::Blackboard,
+    ),
+    // Shell-lane teams: command execution, build verification and install
+    // scripting. Roles/gates reuse already-registered ids so `validate` passes.
+    (
+        "team-build-verify",
+        &["build", "verify", "compile", "构建", "编译", "验证"],
+        &["shell-operator", "analyst"],
+        &["test-design", "debug-repro"],
+        Topology::Pipeline,
+    ),
+    (
+        "team-install-ops",
+        &["install", "termux", "android", "安装", "脚本", "部署"],
+        &["shell-operator", "analyst"],
+        &["debug-repro", "test-design"],
+        Topology::Pipeline,
+    ),
+    (
+        "team-shell-ops",
+        &["shell", "command", "cli", "命令行", "运维"],
+        &["shell-operator"],
+        &["debug-repro"],
+        Topology::Pipeline,
     ),
 ];
 
@@ -786,12 +838,19 @@ mod tests {
     #[test]
     fn embeddable_expert_teams_resolve_and_validate() {
         let registry = BuiltinTeamRegistry::new();
-        // (intent, expected team id) -- full-stack, CTF, reverse, data lanes.
+        // (intent, expected team id) -- full-stack, CTF, reverse, data lanes
+        // plus the new shell-lane teams. Every template must validate: its
+        // roles/gates reference already-registered ids.
         for (intent, expected) in [
             ("build a fullstack web app", "team-fullstack"),
             ("solve this ctf challenge", "team-ctf"),
             ("reverse the binary", "team-reverse"),
             ("design an etl data pipeline", "team-data"),
+            ("build and verify the release", "team-build-verify"),
+            ("install termux scripts", "team-install-ops"),
+            ("run shell commands", "team-shell-ops"),
+            ("全栈开发 web 应用", "team-fullstack"),
+            ("逆向 反编译 二进制", "team-reverse"),
         ] {
             let team = registry
                 .resolve(intent)

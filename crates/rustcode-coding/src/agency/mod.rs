@@ -21,7 +21,7 @@ mod run;
 // These are the frozen types from 01-design.md section 2.
 pub use rustcode_capabilities::agency::{CapabilityId, CapabilityReq, PermissionTier};
 
-pub use dispatch::{delegate_envelope, dispatch_envelopes, task_value};
+pub use dispatch::{delegate_envelope, dispatch_envelopes_for_parent, task_value_for_parent};
 pub use feedback::{CapabilityStat, Feedback, OptimizationCandidate};
 pub use gate::{GateCriterion, GateDecision, GateId, GateReport};
 pub use orchestrator::{DeterministicOrchestrator, InjectedOps, Orchestrator, TierViolation};
@@ -39,7 +39,7 @@ mod tests {
         // plan -> dispatch is a pure, side-effect-free pipeline.
         let graph = plan("security review and fix");
         assert!(!graph.nodes.is_empty());
-        let envelopes = dispatch_envelopes(&graph);
+        let envelopes = dispatch_envelopes_for_parent(&graph, PermissionTier::P2Shell);
         assert_eq!(envelopes.len(), graph.nodes.len());
         for envelope in &envelopes {
             assert_eq!(envelope["action"], "delegate");

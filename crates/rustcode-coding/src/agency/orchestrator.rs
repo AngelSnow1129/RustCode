@@ -9,7 +9,9 @@
 
 use serde_json::Value;
 
-use super::{dispatch_envelopes, plan, Feedback, GateDecision, GateId, PermissionTier, TaskGraph};
+use super::{
+    dispatch_envelopes_for_parent, plan, Feedback, GateDecision, GateId, PermissionTier, TaskGraph,
+};
 
 /// Frozen contract from `01-design.md` section 3. Signatures must not change.
 pub trait Orchestrator {
@@ -22,7 +24,9 @@ pub trait Orchestrator {
 /// Injectable operations. Defaults are the pure functions in this crate;
 /// `gate` / `observe` are fail-closed placeholders until a real data source is
 /// wired in by the owner. Tests may replace any operation.
-type DispatchFn = Box<dyn Fn(&TaskGraph) -> Vec<Value>>;
+/// The dispatch op receives the parent's granted tier so every child inherits
+/// the parent's permission lane instead of a separate per-node permission.
+type DispatchFn = Box<dyn Fn(&TaskGraph, PermissionTier) -> Vec<Value>>;
 
 pub struct InjectedOps {
     pub plan: Box<dyn Fn(&str) -> TaskGraph>,
@@ -35,7 +39,7 @@ impl Default for InjectedOps {
     fn default() -> Self {
         Self {
             plan: Box::new(plan),
-            dispatch: Box::new(dispatch_envelopes),
+            dispatch: Box::new(dispatch_envelopes_for_parent),
             gate: Box::new(|_| GateDecision::Pending {
                 missing: GateId::ALL
                     .iter()
@@ -66,6 +70,12 @@ pub struct DeterministicOrchestrator {
 }
 
 impl DeterministicOrchestrator {
+    /// Construct with the parent's permission grant. Any tier is accepted as
+    /// data, but the dispatch path only ever hands down lanes up to P2Shell:
+    /// a P3Network/P4Credential grant is not synthesized into an elevated child
+    /// lane (invariant 2, gap.rs), and `dispatch::lane` fails closed to the
+    /// lowest lane for those values. Callers wanting to cap the grant should
+    /// pass P0Read..=P2Shell explicitly.
     pub fn new(granted_tier: PermissionTier) -> Self {
         Self {
             granted_tier,
@@ -116,7 +126,7 @@ impl Orchestrator for DeterministicOrchestrator {
     /// The `Orchestrator` trait signature is unchanged.
     fn dispatch(&self, graph: &TaskGraph) -> Vec<Value> {
         if self.validate_plan(graph).is_ok() {
-            return (self.ops.dispatch)(graph);
+            return (self.ops.dispatch)(graph, self.granted_tier());
         }
         let filtered = TaskGraph {
             nodes: graph
@@ -130,7 +140,7 @@ impl Orchestrator for DeterministicOrchestrator {
         if filtered.nodes.is_empty() {
             Vec::new()
         } else {
-            (self.ops.dispatch)(&filtered)
+            (self.ops.dispatch)(&filtered, self.granted_tier())
         }
     }
 
@@ -261,6 +271,33 @@ mod tests {
     }
 
     #[test]
+    fn child_lane_follows_parent_tier_not_node_tier() {
+        // Planning rule: a child carries the parent's permission, never a
+        // separate per-node permission. A P2Shell parent hands down the shell
+        // lane (whole workspace + Bash) even when the node's own tier is
+        // P0Read -- the child is no longer downgraded and intercepted.
+        let orchestrator = DeterministicOrchestrator::new(PermissionTier::P2Shell);
+        let graph = graph_with_tier(PermissionTier::P0Read);
+        let envelopes = orchestrator.dispatch(&graph);
+        let tasks = envelopes[0]["tasks"].as_array().unwrap();
+        assert_eq!(tasks[0]["role"], "operator");
+        assert_eq!(tasks[0]["subagent_type"], "shell");
+        assert!(tasks[0]["scope"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn read_only_parent_dispatches_read_only_children() {
+        // Conversely, a P0Read parent can only hand down P0Read: a write-capable
+        // node never reaches dispatch (validate_plan fails the whole graph).
+        let orchestrator = DeterministicOrchestrator::new(PermissionTier::P0Read);
+        let graph = graph_with_tier(PermissionTier::P0Read);
+        let envelopes = orchestrator.dispatch(&graph);
+        let tasks = envelopes[0]["tasks"].as_array().unwrap();
+        assert_eq!(tasks[0]["role"], "explorer");
+        assert_eq!(tasks[0]["subagent_type"], "explore");
+    }
+
+    #[test]
     fn default_gate_is_fail_closed_not_approved() {
         let orchestrator = DeterministicOrchestrator::new(PermissionTier::P2Shell);
         assert!(matches!(
@@ -281,7 +318,7 @@ mod tests {
                 pc.set(pc.get() + 1);
                 graph_with_tier_for_intent(intent)
             }),
-            dispatch: Box::new(move |_graph| {
+            dispatch: Box::new(move |_graph, _parent_tier| {
                 dc.set(dc.get() + 1);
                 vec![serde_json::json!({"injected": true})]
             }),

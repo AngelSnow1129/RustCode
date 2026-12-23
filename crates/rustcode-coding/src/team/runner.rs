@@ -176,10 +176,16 @@ impl TeamRunnerFactory {
             .persona(team_member_persona(profile, &task.scope))
             .working_dir(self.working_dir.clone())
             .cancel_token(cancel)
-            .hook(progress)
-            .middleware(Arc::new(DenyTeamBash));
+            .hook(progress);
+        // Shell children inherit the parent's full permission, so they may run
+        // Bash. Explore/Worker children are denied Bash outright; the parent
+        // keeps verification. Credential/sensitive-path gates below still apply
+        // to every lane, including Shell.
+        if task.permission != TeamPermission::Shell {
+            builder = builder.middleware(Arc::new(DenyTeamBash));
+        }
         for middleware in team_child_middlewares_with_bypass(
-            task.permission == TeamPermission::Worker,
+            task.permission,
             &task.scope,
             &self.working_dir,
             &self.inherited_worker_middlewares,
@@ -434,10 +440,14 @@ impl ToolMiddleware for DenyTeamBash {
 
 fn team_member_persona(profile: &TeamRoleProfile, scope: &[String]) -> String {
     let authority = match profile.permission {
-        TeamPermission::Explore => "You are read-only. Investigate with the mounted read tools and report concise findings.".to_string(),
+        TeamPermission::Explore => "You are read-only. Investigate with the mounted read tools, never edit or run Bash, and report concise findings the parent can act on.".to_string(),
         TeamPermission::Worker => format!(
             "You may edit only within the assigned scope [{}]. Do not run shell commands. Make the focused change and report what remains for the parent to verify.",
             scope.join(", ")
+        ),
+        TeamPermission::Shell => format!(
+            "You inherit the parent's full permission: whole workspace plus Bash (scope {} is advisory). Credential and sensitive-path gates still deny; never bypass them or touch approval/boundary tools. Run the assigned commands, report their output, then stop.",
+            if scope.is_empty() { "is unrestricted".to_string() } else { format!("[{}]", scope.join(", ")) }
         ),
     };
     format!(
@@ -505,12 +515,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shell_lane_allows_bash_but_denies_sensitive_paths() {
+        // Shell children inherit the parent's full permission: no DenyTeamBash
+        // is mounted, and the scope gate is skipped. The credential and
+        // sensitive-path guards remain mounted and fail closed.
+        let dir = tempfile::tempdir().unwrap();
+        let middleware =
+            team_child_middlewares(TeamPermission::Shell, &["src/**".into()], dir.path(), &[]);
+        assert_eq!(
+            apply(&middleware, "bash", r#"{"command":"cargo test"}"#).await,
+            BeforeOutcome::Proceed,
+            "shell lane must allow ordinary Bash"
+        );
+        assert!(
+            apply(&middleware, "read_file", r#"{"file_path":".env"}"#)
+                .await
+                .is_deny(),
+            "sensitive paths must still be denied for shell children"
+        );
+        assert_eq!(
+            apply(&middleware, "write_file", r#"{"file_path":"outside.rs"}"#).await,
+            BeforeOutcome::Proceed,
+            "shell lane inherits the whole workspace (no scope gate)"
+        );
+        // Bash is allowed, but a bash command that touches a sensitive path
+        // must still be denied by DenySensitivePaths scanning the arguments.
+        // This guards against a future change that exempts bash from the gate.
+        for cmd in [
+            r#"{"command":"cat ~/.ssh/id_ed25519"}"#,
+            r#"{"command":"grep -r token .env"}"#,
+        ] {
+            assert!(
+                apply(&middleware, "bash", cmd).await.is_deny(),
+                "bash touching a sensitive path must be denied: {cmd}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn worker_denies_bash_and_out_of_scope_writes() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         let mut middleware = vec![Arc::new(DenyTeamBash) as Arc<dyn ToolMiddleware>];
         middleware.extend(team_child_middlewares(
-            true,
+            TeamPermission::Worker,
             &["src/**".into()],
             dir.path(),
             &[],
@@ -543,7 +591,8 @@ mod tests {
     #[tokio::test]
     async fn worker_denies_sensitive_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let middleware = team_child_middlewares(true, &["src/**".into()], dir.path(), &[]);
+        let middleware =
+            team_child_middlewares(TeamPermission::Worker, &["src/**".into()], dir.path(), &[]);
         assert!(apply(&middleware, "read_file", r#"{"file_path":".env"}"#)
             .await
             .is_deny());
@@ -556,7 +605,8 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join("src/link")).unwrap();
-        let middleware = team_child_middlewares(true, &["src/**".into()], dir.path(), &[]);
+        let middleware =
+            team_child_middlewares(TeamPermission::Worker, &["src/**".into()], dir.path(), &[]);
         assert!(apply(
             &middleware,
             "write_file",
@@ -653,6 +703,11 @@ mod tests {
         let persona = team_member_persona(explorer, &[]);
         assert!(persona.contains("read-only"), "{persona}");
         assert!(!persona.contains("Do not run shell commands"), "{persona}");
+        let shell = role_by_id("operator").unwrap();
+        let persona = team_member_persona(shell, &[]);
+        assert!(persona.contains("full permission"), "{persona}");
+        assert!(persona.contains("Bash"), "{persona}");
+        assert!(persona.contains("gates still deny"), "{persona}");
     }
 
     /// Scripted member provider: `Some(text)` answers in one turn; `None` fails.

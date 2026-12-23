@@ -400,15 +400,16 @@ fn credential_shell_gate(
 
 /// The middleware stack for a subagent child: terminal credential/sensitive-path guards for
 /// everyone, plus a `WorkerScopeGate` confining a `worker`'s writes to its `scope`. `explore`
-/// children mount only read tools, so the latter gate is unnecessary.
+/// children mount only read tools, so the latter gate is unnecessary. `shell` children inherit
+/// the parent's whole-workspace authority and skip the scope gate, but keep the terminal guards.
 pub fn subagent_child_middlewares(
-    is_worker: bool,
+    permission: crate::team::TeamPermission,
     scope: &[String],
     working_dir: &Path,
     inherited_worker_middlewares: &[Arc<dyn ToolMiddleware>],
 ) -> Vec<Arc<dyn ToolMiddleware>> {
     subagent_child_middlewares_with_bypass(
-        is_worker,
+        permission,
         scope,
         working_dir,
         inherited_worker_middlewares,
@@ -418,14 +419,14 @@ pub fn subagent_child_middlewares(
 }
 
 pub fn subagent_child_middlewares_for_policy(
-    is_worker: bool,
+    permission: crate::team::TeamPermission,
     scope: &[String],
     working_dir: &Path,
     inherited_worker_middlewares: &[Arc<dyn ToolMiddleware>],
     credential_shell_policy: super::CredentialShellPolicy,
 ) -> Vec<Arc<dyn ToolMiddleware>> {
     subagent_child_middlewares_with_bypass(
-        is_worker,
+        permission,
         scope,
         working_dir,
         inherited_worker_middlewares,
@@ -437,7 +438,7 @@ pub fn subagent_child_middlewares_for_policy(
 /// Same as [`subagent_child_middlewares_for_policy`] plus the parent's live Auto-mode
 /// flag, which lets the credential gate allow instead of failing closed / terminating.
 pub fn subagent_child_middlewares_with_bypass(
-    is_worker: bool,
+    permission: crate::team::TeamPermission,
     scope: &[String],
     working_dir: &Path,
     inherited_worker_middlewares: &[Arc<dyn ToolMiddleware>],
@@ -445,7 +446,7 @@ pub fn subagent_child_middlewares_with_bypass(
     credential_shell_bypass: Option<Arc<AtomicBool>>,
 ) -> Vec<Arc<dyn ToolMiddleware>> {
     subagent_child_middlewares_with_policy(
-        is_worker,
+        permission,
         scope,
         working_dir,
         inherited_worker_middlewares,
@@ -456,7 +457,7 @@ pub fn subagent_child_middlewares_with_bypass(
 }
 
 fn subagent_child_middlewares_with_policy(
-    is_worker: bool,
+    permission: crate::team::TeamPermission,
     scope: &[String],
     working_dir: &Path,
     inherited_worker_middlewares: &[Arc<dyn ToolMiddleware>],
@@ -474,10 +475,19 @@ fn subagent_child_middlewares_with_policy(
         )),
         Arc::new(DenySensitivePaths),
     ];
-    if is_worker {
+    // Worker and Shell both carry worker-or-higher authority: inherit the
+    // parent's turn-execution policy. Explore does not.
+    if permission.is_worker_like() {
         mw.extend(inherited_worker_middlewares.iter().cloned());
     }
-    if is_worker || (confine_reads && !scope.is_empty()) {
+    // Shell is the parent's full permission (whole workspace + Bash), so it never
+    // gets a scope gate. Worker is always scope-confined; Explore is confined only
+    // when a scope was explicitly supplied.
+    if permission == crate::team::TeamPermission::Worker
+        || (permission == crate::team::TeamPermission::Explore
+            && confine_reads
+            && !scope.is_empty())
+    {
         let gate = if confine_reads {
             WorkerScopeGate::new_with_read_policy(scope, working_dir, true)
         } else {
@@ -490,15 +500,16 @@ fn subagent_child_middlewares_with_policy(
 
 /// Middleware stack for asynchronous Team members. Unlike legacy `task`, a non-empty Team
 /// scope confines every path-based tool, including reads. An unscoped Explore member remains
-/// whole-workspace read-only; Worker members are validated to always carry a scope.
+/// whole-workspace read-only; Worker members are validated to always carry a scope. Shell
+/// members inherit the parent's whole workspace and skip scope confinement.
 pub fn team_child_middlewares(
-    is_worker: bool,
+    permission: crate::team::TeamPermission,
     scope: &[String],
     working_dir: &Path,
     inherited_worker_middlewares: &[Arc<dyn ToolMiddleware>],
 ) -> Vec<Arc<dyn ToolMiddleware>> {
     team_child_middlewares_with_bypass(
-        is_worker,
+        permission,
         scope,
         working_dir,
         inherited_worker_middlewares,
@@ -508,14 +519,14 @@ pub fn team_child_middlewares(
 }
 
 pub fn team_child_middlewares_for_policy(
-    is_worker: bool,
+    permission: crate::team::TeamPermission,
     scope: &[String],
     working_dir: &Path,
     inherited_worker_middlewares: &[Arc<dyn ToolMiddleware>],
     credential_shell_policy: super::CredentialShellPolicy,
 ) -> Vec<Arc<dyn ToolMiddleware>> {
     team_child_middlewares_with_bypass(
-        is_worker,
+        permission,
         scope,
         working_dir,
         inherited_worker_middlewares,
@@ -526,7 +537,7 @@ pub fn team_child_middlewares_for_policy(
 
 /// Same as [`team_child_middlewares_for_policy`] plus the parent's live Auto-mode flag.
 pub fn team_child_middlewares_with_bypass(
-    is_worker: bool,
+    permission: crate::team::TeamPermission,
     scope: &[String],
     working_dir: &Path,
     inherited_worker_middlewares: &[Arc<dyn ToolMiddleware>],
@@ -534,7 +545,7 @@ pub fn team_child_middlewares_with_bypass(
     credential_shell_bypass: Option<Arc<AtomicBool>>,
 ) -> Vec<Arc<dyn ToolMiddleware>> {
     subagent_child_middlewares_with_policy(
-        is_worker,
+        permission,
         scope,
         working_dir,
         inherited_worker_middlewares,
@@ -549,9 +560,13 @@ tools to answer the assigned task about the codebase. You CANNOT edit files. Whe
 stop with a concise findings report the parent agent can act on.";
 
 const WORKER_PERSONA: &str = "You are a focused EXECUTION subagent. Do exactly the task \
-described -- no more, no less -- honoring the working directory. Make the change, verify it \
-if cheap, then stop with a one-line summary of what you changed. Do not wander outside the \
-task's stated scope.";
+described -- no more, no less -- honoring the working directory and the assigned scope. Make \
+the change, report what remains for the parent to verify, then stop. Do not run shell commands.";
+
+const SHELL_PERSONA: &str = "You are a SHELL-CAPABLE subagent inheriting the parent's full \
+permission: whole workspace plus Bash. Run the assigned commands and report their output. \
+Credential and sensitive-path gates still deny; never bypass them or touch approval/boundary \
+tools. Stop with a concise result for the parent.";
 
 /// Built-in role ids belonging to one permission lane, in table order.
 ///
@@ -823,6 +838,7 @@ parallel workers NON-OVERLAPPING scopes."
         // added or its lane changes.
         let explore_roles = role_ids_for_lane(crate::team::TeamPermission::Explore);
         let worker_roles = role_ids_for_lane(crate::team::TeamPermission::Worker);
+        let shell_roles = role_ids_for_lane(crate::team::TeamPermission::Shell);
         json!({
             "type": "object",
             "properties": {
@@ -833,7 +849,7 @@ parallel workers NON-OVERLAPPING scopes."
                         "properties": {
                             "description": {"type": "string", "description": "3-5 word label"},
                             "prompt": {"type": "string", "description": "The full subtask for the subagent"},
-                            "subagent_type": {"type": "string", "enum": ["explore", "worker"]},
+                            "subagent_type": {"type": "string", "enum": ["explore", "worker", "shell"]},
                             "difficulty": {"type": "string", "enum": ["simple", "hard"]},
                             "model": {
                                 "type": "string",
@@ -869,8 +885,18 @@ parallel workers NON-OVERLAPPING scopes."
                                     "subagent_type": { "const": "worker" },
                                     "role": {
                                         "type": "string",
-                                        "description": "Write-authority profile. Any of these are valid for `worker`.",
+                                        "description": "Scoped-write profile. Any of these are valid for `worker`.",
                                         "enum": worker_roles
+                                    }
+                                }
+                            },
+                            {
+                                "properties": {
+                                    "subagent_type": { "const": "shell" },
+                                    "role": {
+                                        "type": "string",
+                                        "description": "Shell profile: inherits the parent's full permission (whole workspace + Bash, with credential/sensitive-path gates). Any of these are valid for `shell`.",
+                                        "enum": shell_roles
                                     }
                                 }
                             }
@@ -888,11 +914,8 @@ parallel workers NON-OVERLAPPING scopes."
         // Safe, which would let a file-editing worker skip the approval gate).
         match parse_task_args(args) {
             Ok(parsed)
-                if validate_task_specs(&parsed).is_ok_and(|specs| {
-                    specs
-                        .iter()
-                        .any(|t| t.permission == crate::team::TeamPermission::Worker)
-                }) =>
+                if validate_task_specs(&parsed)
+                    .is_ok_and(|specs| specs.iter().any(|t| t.permission.is_worker_like())) =>
             {
                 RiskLevel::Risky
             }
@@ -1078,12 +1101,12 @@ parallel workers NON-OVERLAPPING scopes."
             .emit(format!("dispatching {} subtask(s)...", prepared.len()));
 
         for (idx, (t, provider, fallback_providers)) in prepared.into_iter().enumerate() {
-            let is_worker = t.permission == crate::team::TeamPermission::Worker;
+            let permission = t.permission;
             let scope = t.scope.clone();
             // Capture the actual model this subtask runs on (for display + routing proof)
             // BEFORE the provider is moved into the child builder.
             let model = provider.model_name().to_string();
-            let tools = if is_worker {
+            let tools = if permission.is_worker_like() {
                 (self.make_worker_tools)()
             } else {
                 (self.make_explore_tools)()
@@ -1099,7 +1122,7 @@ parallel workers NON-OVERLAPPING scopes."
             let member_id = crate::team::TeamMemberId::new(label.clone());
             let prompt = t.prompt;
             let desc = t.description;
-            let sem = if is_worker {
+            let sem = if permission.is_worker_like() {
                 sem_worker.clone()
             } else {
                 sem_explore.clone()
@@ -1155,7 +1178,7 @@ parallel workers NON-OVERLAPPING scopes."
                 // prompting gates wouldn't protect it. Hard-deny sensitive-path ops for every
                 // child (#1); additionally confine a `worker`'s WRITES to its declared scope.
                 let child_middlewares = subagent_child_middlewares_with_bypass(
-                    is_worker,
+                    permission,
                     &scope,
                     &wd,
                     &inherited_worker_middlewares,
@@ -1340,18 +1363,19 @@ fn validate_task_specs(args: &Args) -> Result<Vec<crate::team::TeamTaskSpec>, St
 }
 
 fn resolve_subtask_spec(t: &SubTask) -> Result<crate::team::TeamTaskSpec, String> {
-    // Only the exact `"worker"` opts into the write lane. Any other value -- including
-    // the common `"explorer"` typo (which collides with a valid `role` name) -- falls
-    // back to the read-only explore lane rather than rejecting the whole batch. This
-    // matches the pre-typed behavior (`is_worker = subagent_type == "worker"`) and
-    // fails closed on permission.
+    // Exact `"shell"` / `"worker"` opt into the shell / write lanes. Any other value
+    // -- including the common `"explorer"` typo (which collides with a valid `role`
+    // name) -- falls back to the read-only explore lane rather than rejecting the
+    // whole batch, failing closed on permission.
     let requested_permission = match t.subagent_type.as_str() {
+        "shell" => crate::team::TeamPermission::Shell,
         "worker" => crate::team::TeamPermission::Worker,
         _ => crate::team::TeamPermission::Explore,
     };
     let default_role = match requested_permission {
         crate::team::TeamPermission::Explore => crate::team::TeamRoleId::Explorer,
         crate::team::TeamPermission::Worker => crate::team::TeamRoleId::Implementer,
+        crate::team::TeamPermission::Shell => crate::team::TeamRoleId::Operator,
     };
     let profile = match t.role.as_deref() {
         Some(role) => {
@@ -1364,10 +1388,7 @@ fn resolve_subtask_spec(t: &SubTask) -> Result<crate::team::TeamTaskSpec, String
         return Err(format!(
             "role {} requires {} subagent_type",
             profile.id,
-            match profile.permission {
-                crate::team::TeamPermission::Explore => "explore",
-                crate::team::TeamPermission::Worker => "worker",
-            }
+            profile.permission.alias()
         ));
     }
     let difficulty = match t.difficulty.as_str() {
@@ -1390,6 +1411,7 @@ fn subtask_persona(profile: &crate::team::TeamRoleProfile) -> String {
     let base = match profile.permission {
         crate::team::TeamPermission::Explore => EXPLORE_PERSONA,
         crate::team::TeamPermission::Worker => WORKER_PERSONA,
+        crate::team::TeamPermission::Shell => SHELL_PERSONA,
     };
     format!(
         "{base}\n\n## TEAM ROLE\nYou are the {} role.\n{}\n{}",
@@ -2466,6 +2488,7 @@ mod tests {
         for (lane, permission) in [
             ("explore", crate::team::TeamPermission::Explore),
             ("worker", crate::team::TeamPermission::Worker),
+            ("shell", crate::team::TeamPermission::Shell),
         ] {
             let expected: Vec<String> = crate::team::built_in_roles()
                 .iter()
@@ -3574,44 +3597,88 @@ mod tests {
     }
 
     #[test]
-    fn child_middlewares_add_the_scope_gate_only_for_workers() {
+    fn child_middlewares_are_lane_aware() {
         use super::{subagent_child_middlewares, DenySensitivePaths};
+        use crate::team::TeamPermission;
         use std::path::Path;
         let base = 2; // DenySensitivePaths + CredentialBashGate.
         assert_eq!(
-            subagent_child_middlewares(false, &[], Path::new("/w"), &[]).len(),
+            subagent_child_middlewares(TeamPermission::Explore, &[], Path::new("/w"), &[]).len(),
             base
         );
         assert_eq!(
-            subagent_child_middlewares(true, &["src/**".into()], Path::new("/w"), &[]).len(),
+            subagent_child_middlewares(
+                TeamPermission::Worker,
+                &["src/**".into()],
+                Path::new("/w"),
+                &[]
+            )
+            .len(),
             base + 1
         );
         let inherited: Vec<Arc<dyn ToolMiddleware>> = vec![Arc::new(DenySensitivePaths)];
         assert_eq!(
-            subagent_child_middlewares(false, &[], Path::new("/w"), &inherited).len(),
+            subagent_child_middlewares(TeamPermission::Explore, &[], Path::new("/w"), &inherited)
+                .len(),
             base,
             "read-only explore children do not need worker execution policy"
         );
         assert_eq!(
-            subagent_child_middlewares(true, &["src/**".into()], Path::new("/w"), &inherited,)
-                .len(),
+            subagent_child_middlewares(
+                TeamPermission::Worker,
+                &["src/**".into()],
+                Path::new("/w"),
+                &inherited,
+            )
+            .len(),
             base + 2,
             "worker receives inherited policy plus its scope gate"
+        );
+        // Shell inherits the parent's whole workspace: worker execution policy
+        // but NO scope gate, even when a scope is present.
+        assert_eq!(
+            subagent_child_middlewares(
+                TeamPermission::Shell,
+                &["src/**".into()],
+                Path::new("/w"),
+                &inherited,
+            )
+            .len(),
+            base + 1,
+            "shell inherits execution policy but skips the scope gate"
         );
     }
 
     #[test]
     fn team_middlewares_scope_explore_only_when_scope_is_declared() {
         use super::team_child_middlewares;
+        use crate::team::TeamPermission;
         use std::path::Path;
         let base = 2; // DenySensitivePaths + CredentialBashGate.
         assert_eq!(
-            team_child_middlewares(false, &[], Path::new("/w"), &[]).len(),
+            team_child_middlewares(TeamPermission::Explore, &[], Path::new("/w"), &[]).len(),
             base
         );
         assert_eq!(
-            team_child_middlewares(false, &["src/**".into()], Path::new("/w"), &[]).len(),
+            team_child_middlewares(
+                TeamPermission::Explore,
+                &["src/**".into()],
+                Path::new("/w"),
+                &[]
+            )
+            .len(),
             base + 1
+        );
+        // Team Shell is unscoped like the parent, even with a declared scope.
+        assert_eq!(
+            team_child_middlewares(
+                TeamPermission::Shell,
+                &["src/**".into()],
+                Path::new("/w"),
+                &[]
+            )
+            .len(),
+            base
         );
     }
 

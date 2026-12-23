@@ -210,10 +210,7 @@ fn task_spec(task: DelegateTask) -> Result<TeamTaskSpec, String> {
     // silent alternatives -- ignoring it (the old behavior, which let a model
     // believe it had escalated) or letting it override `role` (silent escalation).
     if let Some(requested) = task.subagent_type.as_deref() {
-        let expected = match profile.permission {
-            rustcode_capabilities::team::TeamPermission::Worker => "worker",
-            rustcode_capabilities::team::TeamPermission::Explore => "explore",
-        };
+        let expected = profile.permission.alias();
         if requested != expected {
             return Err(format!(
                 "team task `{}`: subagent_type \"{requested}\" does not match role \"{}\" ({expected}); \
@@ -257,7 +254,7 @@ impl Tool for TeamTool {
     }
 
     fn description(&self) -> &str {
-        "Run and manage a persistent team of specialized child agents. Use `delegate` with one or more independent tasks, then `status`, `wait`, or `result` with the returned run_id; use `stop` to cancel a run. SHAPE NOTE: unlike the `task` tool, every call is wrapped in an action envelope -- {\"action\":\"delegate\",\"tasks\":[...]} -- and each task's lane is chosen by its `role` alone (no `subagent_type`). Roles determine read-only vs scoped-write authority and fast vs capable model routing. Worker roles require a non-empty working-directory-relative scope and cannot run Bash. Supports hierarchical dispatch: a child agent may itself delegate to a deeper tier up to the configured max_depth, enabling three-tier blackboard tree fan-out."
+        "Run and manage a persistent team of specialized child agents. Use `delegate` with one or more independent tasks, then `status`, `wait`, or `result` with the returned run_id; use `stop` to cancel a run. SHAPE NOTE: unlike the `task` tool, every call is wrapped in an action envelope -- {\"action\":\"delegate\",\"tasks\":[...]} -- and each task's lane is chosen by its `role` alone (`subagent_type` is an optional alias that must agree). Roles determine authority and fast vs capable model routing: explore roles are read-only, worker roles are scoped-write (both cannot run Bash), and shell roles inherit the parent's full permission including Bash while keeping credential/sensitive-path gates. Worker roles require a non-empty working-directory-relative scope; shell roles are unscoped. Supports hierarchical dispatch: a child agent may itself delegate to a deeper tier up to the configured max_depth, enabling three-tier blackboard tree fan-out."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -282,8 +279,8 @@ impl Tool for TeamTool {
                                     "description": {"type": "string"},
                                     "prompt": {"type": "string"},
                                     "role": {"type": "string", "enum": role_enum},
-                                    "subagent_type": {"type": "string", "enum": ["explore", "worker"], "description": "Optional alias: must agree with `role`'s lane (read-only roles -> \"explore\", write roles -> \"worker\"). `role` alone is enough."},
-                                    "scope": {"type": "array", "items": {"type": "string"}, "description": "Required for worker roles; ignored for read-only roles."}
+                                    "subagent_type": {"type": "string", "enum": ["explore", "worker", "shell"], "description": "Optional alias: must agree with `role`'s lane (read-only -> \"explore\", scoped-write -> \"worker\", shell -> \"shell\"). `role` alone is enough."},
+                                    "scope": {"type": "array", "items": {"type": "string"}, "description": "Required for worker roles; ignored for read-only (explore) and full-permission (shell) roles."}
                                 },
                                 "required": ["description", "prompt", "role"]
                             }
@@ -303,9 +300,8 @@ impl Tool for TeamTool {
         match parse_team_args(args) {
             Ok(TeamArgs::Delegate { tasks })
                 if tasks.iter().any(|task| {
-                    role_by_id(task.role.as_str()).is_some_and(|profile| {
-                        profile.permission == rustcode_capabilities::team::TeamPermission::Worker
-                    })
+                    role_by_id(task.role.as_str())
+                        .is_some_and(|profile| profile.permission.is_worker_like())
                 }) =>
             {
                 RiskLevel::Risky
@@ -726,7 +722,7 @@ mod tests {
             .iter()
             .map(|v| v.as_str().unwrap())
             .collect();
-        assert_eq!(enum_values, vec!["explore", "worker"]);
+        assert_eq!(enum_values, vec!["explore", "worker", "shell"]);
     }
 
     #[test]

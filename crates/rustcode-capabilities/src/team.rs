@@ -21,6 +21,13 @@ pub enum TeamRoleId {
     DocsWriter,
     ReleaseManager,
     MigrationCompat,
+    // Embeddable expert-team roles (added 2026-12-22). These extend the team
+    // surface without changing any existing role's permission lane.
+    Operator,
+    Fullstack,
+    Ctf,
+    Reverse,
+    Data,
 }
 
 impl TeamRoleId {
@@ -40,6 +47,11 @@ impl TeamRoleId {
             Self::DocsWriter => "docs_writer",
             Self::ReleaseManager => "release_manager",
             Self::MigrationCompat => "migration_compat",
+            Self::Operator => "operator",
+            Self::Fullstack => "fullstack",
+            Self::Ctf => "ctf",
+            Self::Reverse => "reverse",
+            Self::Data => "data",
         }
     }
 }
@@ -69,6 +81,11 @@ impl FromStr for TeamRoleId {
             "docs_writer" => Ok(Self::DocsWriter),
             "release_manager" => Ok(Self::ReleaseManager),
             "migration_compat" => Ok(Self::MigrationCompat),
+            "operator" => Ok(Self::Operator),
+            "fullstack" => Ok(Self::Fullstack),
+            "ctf" => Ok(Self::Ctf),
+            "reverse" => Ok(Self::Reverse),
+            "data" => Ok(Self::Data),
             other => Err(format!("unknown team role: {other}")),
         }
     }
@@ -79,6 +96,30 @@ impl FromStr for TeamRoleId {
 pub enum TeamPermission {
     Explore,
     Worker,
+    /// Shell lane: inherits the parent's full permission (whole workspace plus
+    /// Bash), while keeping the credential and sensitive-path gates. Introduced
+    /// so a P2Shell parent's child is not downgraded to the read-only/scoped
+    /// Worker lane and intercepted on dispatch.
+    Shell,
+}
+
+impl TeamPermission {
+    /// Whether this lane carries worker-or-higher authority (write tools and
+    /// the inherited worker middlewares). Shell is included: it is strictly
+    /// more capable than Worker.
+    pub const fn is_worker_like(self) -> bool {
+        matches!(self, Self::Worker | Self::Shell)
+    }
+
+    /// The `subagent_type` alias validated by the `team` tool. Kept here as the
+    /// single source of truth alongside the serde `snake_case` spelling.
+    pub const fn alias(self) -> &'static str {
+        match self {
+            Self::Explore => "explore",
+            Self::Worker => "worker",
+            Self::Shell => "shell",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,118 +457,164 @@ const fn role(
     }
 }
 
-const BUILT_IN_ROLES: [TeamRoleProfile; 14] = [
+const BUILT_IN_ROLES: [TeamRoleProfile; 19] = [
+    // Read-only lanes. These roles investigate and report; they never edit and
+    // never run Bash. The parent owns all writes and verification.
     role(
         TeamRoleId::Planner,
         "Planner",
         TeamPermission::Explore,
         TeamDifficulty::Hard,
-        "Decomposes work and plans delegation.",
-        "Use for task decomposition and delegation plans.",
+        "Decomposes an intent into an ordered task graph and delegation plan. Read-only: no edits, no Bash.",
+        "Use when work must be split into independent tasks before dispatch. Do not use for implementation.",
     ),
     role(
         TeamRoleId::Architect,
         "Architect",
         TeamPermission::Explore,
         TeamDifficulty::Hard,
-        "Maps runtime ownership and crate boundaries.",
-        "Use for runtime ownership, boundaries, protocol, and persistence impact.",
+        "Maps runtime ownership, crate boundaries, protocol and persistence impact. Read-only: no edits, no Bash.",
+        "Use before cross-crate changes to decide where logic belongs. Do not use for writing code.",
     ),
     role(
         TeamRoleId::Explorer,
         "Explorer",
         TeamPermission::Explore,
         TeamDifficulty::Simple,
-        "Discovers code paths and call chains.",
-        "Use for code search and call-chain discovery.",
-    ),
-    role(
-        TeamRoleId::Implementer,
-        "Implementer",
-        TeamPermission::Worker,
-        TeamDifficulty::Hard,
-        "Makes scoped implementation edits.",
-        "Use for focused file edits.",
-    ),
-    role(
-        TeamRoleId::Rust,
-        "Rust Expert",
-        TeamPermission::Worker,
-        TeamDifficulty::Hard,
-        "Handles Rust async, traits, errors, and tests.",
-        "Use for Rust async, trait, error-handling, and test work.",
-    ),
-    role(
-        TeamRoleId::TuiUx,
-        "TUI/UX",
-        TeamPermission::Worker,
-        TeamDifficulty::Hard,
-        "Builds terminal UI state, layout, and interaction.",
-        "Use for terminal UI state, layout, width, and interaction.",
+        "Discovers code paths, symbols and call chains with read/search tools only. No edits, no Bash.",
+        "Use for code search and call-chain discovery. Do not use for changes or command execution.",
     ),
     role(
         TeamRoleId::Reviewer,
         "Reviewer",
         TeamPermission::Explore,
         TeamDifficulty::Hard,
-        "Reviews changes with a bug-focused lens.",
-        "Use for bug-focused code review.",
-    ),
-    role(
-        TeamRoleId::Tester,
-        "Tester",
-        TeamPermission::Worker,
-        TeamDifficulty::Hard,
-        "Creates tests and verifies commands.",
-        "Use for tests, fixtures, and command verification.",
+        "Reviews changes with a bug-focused lens and reports findings with file:line. Read-only: no edits, no Bash.",
+        "Use for bug-focused code review before merge. Do not use to fix the issues it finds.",
     ),
     role(
         TeamRoleId::Debugger,
         "Debugger",
         TeamPermission::Explore,
         TeamDifficulty::Hard,
-        "Reproduces failures and isolates root causes.",
-        "Use for failure reproduction and root-cause isolation.",
+        "Reproduces failures and isolates root causes with read-only evidence. Reports a minimal repro; no edits, no Bash.",
+        "Use when a test or runtime path fails and the cause is unknown. Parent applies the fix.",
     ),
     role(
         TeamRoleId::Security,
         "Security",
         TeamPermission::Explore,
         TeamDifficulty::Hard,
-        "Assesses approvals, secrets, scope, and execution risk.",
-        "Use for approval, secrets, path scope, and auto-execution risk.",
+        "Assesses approvals, secrets, path scope and auto-execution risk. Read-only: no edits, no Bash.",
+        "Use for approval, secrets, path scope and auto-execution risk review. Do not use for remediation.",
     ),
     role(
         TeamRoleId::Performance,
         "Performance",
         TeamPermission::Explore,
         TeamDifficulty::Hard,
-        "Analyzes concurrency, tokens, rendering, latency, and memory.",
-        "Use for concurrency, token, rendering, latency, and memory concerns.",
-    ),
-    role(
-        TeamRoleId::DocsWriter,
-        "Docs Writer",
-        TeamPermission::Worker,
-        TeamDifficulty::Simple,
-        "Writes user-facing documentation and evaluation instructions.",
-        "Use for user-facing docs and eval instructions.",
+        "Analyzes concurrency, token use, rendering, latency and memory hotspots from static evidence. No edits, no Bash.",
+        "Use for performance analysis and measurement plans. Do not use to apply optimizations.",
     ),
     role(
         TeamRoleId::ReleaseManager,
         "Release Manager",
         TeamPermission::Explore,
         TeamDifficulty::Simple,
-        "Checks final validation and branch hygiene.",
-        "Use for the final validation matrix and branch hygiene.",
+        "Checks the final validation matrix, version pointers and branch hygiene. Read-only: no edits, no Bash.",
+        "Use before publishing a release. Do not use to bump versions or push tags.",
     ),
     role(
         TeamRoleId::MigrationCompat,
         "Migration Compatibility",
         TeamPermission::Explore,
         TeamDifficulty::Hard,
-        "Reviews legacy, importer, and wire compatibility.",
-        "Use for legacy, importer, and wire compatibility review.",
+        "Reviews legacy code, importers and wire/persistence compatibility. Read-only: no edits, no Bash.",
+        "Use when changing a persisted format or public protocol. Do not use to perform the migration.",
+    ),
+    // Scoped-write lanes. These roles edit only inside the assigned scope and
+    // cannot run Bash; the parent keeps verification and command execution.
+    role(
+        TeamRoleId::Implementer,
+        "Implementer",
+        TeamPermission::Worker,
+        TeamDifficulty::Hard,
+        "Makes focused implementation edits inside the assigned scope. No Bash; parent verifies.",
+        "Use for bounded file edits. Give parallel workers non-overlapping scopes.",
+    ),
+    role(
+        TeamRoleId::Rust,
+        "Rust Expert",
+        TeamPermission::Worker,
+        TeamDifficulty::Hard,
+        "Handles Rust async, traits, error handling and tests inside the assigned scope. No Bash.",
+        "Use for Rust-specific implementation and test work. Do not use for shell or release tasks.",
+    ),
+    role(
+        TeamRoleId::TuiUx,
+        "TUI/UX",
+        TeamPermission::Worker,
+        TeamDifficulty::Hard,
+        "Builds terminal UI state, layout, width handling and interaction inside the assigned scope. No Bash.",
+        "Use for TUI rendering and interaction work. Do not use for backend or shell tasks.",
+    ),
+    role(
+        TeamRoleId::Tester,
+        "Tester",
+        TeamPermission::Worker,
+        TeamDifficulty::Hard,
+        "Creates tests and fixtures inside the assigned scope. No Bash; parent runs the suite.",
+        "Use for test and fixture authoring. Do not use to execute verification commands.",
+    ),
+    role(
+        TeamRoleId::DocsWriter,
+        "Docs Writer",
+        TeamPermission::Worker,
+        TeamDifficulty::Simple,
+        "Writes user-facing documentation and evaluation instructions inside the assigned scope. No Bash.",
+        "Use for docs and eval instructions. Do not use for code changes.",
+    ),
+    // Shell lanes. These inherit the parent's full permission (whole workspace
+    // plus Bash); credential and sensitive-path gates still apply fail-closed.
+    role(
+        TeamRoleId::Operator,
+        "Operator",
+        TeamPermission::Shell,
+        TeamDifficulty::Hard,
+        "Runs verification commands, builds and scoped shell work with the parent's full permission. Whole workspace plus Bash; credential and sensitive-path gates still deny.",
+        "Use for command execution, build/test verification and shell-only tasks. Do not use for pure analysis.",
+    ),
+    role(
+        TeamRoleId::Fullstack,
+        "Fullstack",
+        TeamPermission::Worker,
+        TeamDifficulty::Hard,
+        "Implements API, frontend and persistence changes together inside the assigned scope. No Bash.",
+        "Use for end-to-end feature slices spanning layers. Do not use for deployment or shell work.",
+    ),
+    role(
+        TeamRoleId::Ctf,
+        "CTF Solver",
+        TeamPermission::Shell,
+        TeamDifficulty::Hard,
+        "Performs CTF reconnaissance, exploit and crypto work with shell access. Credential and sensitive-path gates still apply.",
+        "Use for CTF and local exploit challenges. Do not use against systems without authorization.",
+    ),
+    role(
+        TeamRoleId::Reverse,
+        "Reverse Engineer",
+        TeamPermission::Shell,
+        TeamDifficulty::Hard,
+        "Performs static/dynamic binary analysis and refactoring with shell access. Credential and sensitive-path gates still apply.",
+        "Use for reverse engineering and decompilation tasks. Do not use for unrelated edits.",
+    ),
+    role(
+        TeamRoleId::Data,
+        "Data Engineer",
+        TeamPermission::Worker,
+        TeamDifficulty::Hard,
+        "Builds data pipelines and schema validation inside the assigned scope. No Bash.",
+        "Use for ETL, ingest and schema work. Do not use for shell or deployment tasks.",
     ),
 ];
 
@@ -565,7 +652,28 @@ mod tests {
             role_by_id("explorer").unwrap().difficulty,
             TeamDifficulty::Simple
         );
-        assert_eq!(built_in_roles().len(), 14);
+        assert_eq!(built_in_roles().len(), 19);
+        // Shell lane and the five added expert roles must be resolvable by id.
+        assert_eq!("operator".parse(), Ok(TeamRoleId::Operator));
+        assert_eq!(
+            role_by_id("operator").unwrap().permission,
+            TeamPermission::Shell
+        );
+        assert_eq!(TeamPermission::Shell.alias(), "shell");
+        assert!(TeamPermission::Shell.is_worker_like());
+        assert!(!TeamPermission::Explore.is_worker_like());
+        for id in ["fullstack", "ctf", "reverse", "data"] {
+            assert!(role_by_id(id).is_some(), "missing added role: {id}");
+        }
+        // No existing role changed its lane.
+        assert_eq!(
+            role_by_id("implementer").unwrap().permission,
+            TeamPermission::Worker
+        );
+        assert_eq!(
+            role_by_id("reviewer").unwrap().permission,
+            TeamPermission::Explore
+        );
     }
 
     #[test]
