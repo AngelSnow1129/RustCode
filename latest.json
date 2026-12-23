@@ -1,9 +1,9 @@
 {
-  "version": "v6.2.4",
-  "released_at": "2026-12-20T10:45:12Z",
+  "version": "v6.2.5",
+  "released_at": "2026-12-23T05:13:07Z",
   "binaries": {
-    "linux-arm64": { "sha256": "db134bf6f32da838d838c1e311f1383be52eaf9ea2097a8f3ca846af50922970", "size": 37990560 },
-    "linux-x64": { "sha256": "24e42351514688401bf1d6b0c9ef0f57aa2df3a1eed0883d6f12255fbdc934b1", "size": 42095448 },
-    "windows-x64": { "sha256": "28cec1326dd3c0179ef08fa2953023bda8809f68bdff0a1bb2be73d2e42bc2d3", "size": 40017408 }
+    "linux-arm64": { "sha256": "8e8e8e27a0a8b15931f490874d178a190bfdb8e44d60ce852499fda5718b3afa", "size": 38056096 },
+    "linux-x64": { "sha256": "6bc713555e70d337b60eaa2ec3d932230fb3941fd660f65f01c9198914a46de8", "size": 42111832 },
+    "windows-x64": { "sha256": "d8e5f22fb1c3ca8506e56d35a717ba2874149f8f32af53c781d3aaa7a37777eb", "size": 40038912 }
   }
 }
