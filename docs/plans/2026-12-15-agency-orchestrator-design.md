@@ -10,6 +10,8 @@
 本轮目标是补齐上述三点，但严格保持 additive：不改内核的 agent 循环，不新建第二个运行时生命周期所有者，不引入反向依赖。合成走模板与确定性构造，不做真实模型驱动的自由合成；不新增守护进程端点；不改既有的十四个内置角色与团队权限模型。
 
 > **2026-12-22 修订**：用户显式要求扩展权限车道并优化专家团内容，故上句"不改十四个内置角色与团队权限模型"的约束被覆盖：内置角色表由十四扩到十九，新增五个专家角色（操作、全栈、解题、逆向、数据），现有十四个角色的权限档均未改动；权限枚举新增 Shell 车道，对应父节点最高档，子节点得以继承父节点完整权限（全工作区加命令行，仍保留凭据门与敏感路径门）；团队模板由八扩到十一。详见编排器交接件设计文档的修订记录。
+>
+> **2026-12-23 修订**：覆盖率口径改为显式携带授予档（§5），缺口处置闭环实际接线（§6、§12.3），派发车道改为从父授予档派生（§8、§11）。冻结契约未改：能力注册表 trait 仍为 find、coverage、module，授权感知入口以固有方法 coverage_with_grant 提供。
 
 ## 2. 三层模型
 
@@ -34,12 +36,12 @@
 | `crates/rustcode-capabilities/src/agency/mod.rs` | 模块根与统一导出；提供环境开关读取函数 |
 | `crates/rustcode-capabilities/src/agency/manifest.rs` | 清单 v1 的解析与序列化，枚举定义与非法值拒绝 |
 | `crates/rustcode-capabilities/src/agency/capability.rs` | 冻结 id 别名、能力模块、匹配结果与内置条目 |
-| `crates/rustcode-capabilities/src/agency/registry.rs` | 能力注册表与团队注册表，匹配、覆盖、合成、校验 |
+| `crates/rustcode-capabilities/src/agency/registry.rs` | 能力注册表与团队注册表，匹配、按授予档分类覆盖、团队模板解析与校验 |
 | `crates/rustcode-capabilities/src/agency/gap.rs` | 缺口汇总、策略梯与权限上限常量 |
 | `crates/rustcode-capabilities/src/agency/synthesize.rs` | 确定性合成、模板、来源记录与哈希 |
 | `crates/rustcode-capabilities/src/agency/validation.rs` | 六道闸门、失败报告与黑名单 |
 
-编排侧目录 `crates/rustcode-coding/src/agency/` 含六个文件：
+编排侧目录 `crates/rustcode-coding/src/agency/` 含七个文件：
 
 | 文件 | 职责 |
 |------|------|
@@ -49,6 +51,7 @@
 | `crates/rustcode-coding/src/agency/orchestrator.rs` | 冻结的编排 trait 与确定性实现、越级拦截 |
 | `crates/rustcode-coding/src/agency/gate.rs` | 门禁判决折叠与判决报告 |
 | `crates/rustcode-coding/src/agency/feedback.rs` | 统计指标与只读优化候选 |
+| crates/rustcode-coding/src/agency/run.rs | 顶层编排入口、按授予档计算覆盖与缺口处置闭环 |
 
 ## 4. 冻结契约
 
@@ -84,17 +87,19 @@
 
 能力匹配分三档，按优先级排序为 `exact > semantic > composed`，档内按置信度降序。覆盖计算把需求分成四类：`missing · insufficient · permission-blocked · conflicting`；完全命中不产生缺口。
 
+**覆盖率口径（2026-12-23 修订）**：覆盖判定必须带授予档。冻结 trait 的 coverage 等价于授予档 P4Credential（不施加额外授权限制，保持旧口径）；需要执行权限约束的入口（如 run）必须调用 BuiltinCapabilityRegistry::coverage_with_grant(&reqs, granted_tier)：当需求权限档或最佳命中能力模块的权限档高于授予档时，即使能力标识精确命中也判为 permission-blocked，不得计入已覆盖；choose_strategy 随之给出 Escalate，不产出合成候选。
+
 专家团目录是一张固定顺序的「关键字 → 角色 → 能力标识 → 拓扑」规则表 `TEAM_TEMPLATES`。意图解析对未知输入返回空结果，不猜测、不静默兜底；合成由匹配结果排序去重生成团队，空匹配产出空团队后由校验显式拒绝。
 
 ## 6. 策略梯与自补全闭环
 
 缺口处置按 `Reuse → Extend → Specialize → Synthesize → Escalate` 严格取档，安全条件先短路：达到凭证档、越级、超过合成上限、冲突或权限阻断时直接升级人工。闭环步骤为：
 
-1. 由能力需求计算覆盖报告，得到缺口集合。
-2. 每条缺口经策略函数 `choose_strategy` 选择处置档位。
-3. 需要合成时，由合成函数 `synthesize` 基于模板确定性构造智能体规格：凭证档与超上限直接失败，不静默降级。
-4. 合成结果附带来源记录，提示哈希由 `prompt_hash` 对确定性输入计算，不接受外部传入。
-5. 入库前经六道闸门校验，任一失败即不入库；来源仅追加新版本，回滚切换历史版本并另记来源。
+1. 由能力需求与授予档计算覆盖报告（coverage_with_grant），得到缺口集合；越权能力以 permission-blocked 进入缺口，而非计入已覆盖。
+2. dispose_gaps（rustcode_coding::agency::run）逐条调用 `choose_strategy` 选择处置档位，产出 GapDisposition。
+3. 仅 Synthesize 档调用 `synthesize` 基于模板确定性构造智能体规格：凭证档与超上限直接失败，不静默降级。
+4. 合成结果经六道闸门 validate 校验（工具白名单取三模板工具并集，能力白名单取内置能力并集加该缺口自身能力标识，权限与边界门保持失败即关闭）；通过后由 build_provenance 附带来源记录，提示哈希由 `prompt_hash` 对确定性输入计算，不接受外部传入。校验不通过时候选为空，不降级放行。
+5. 本轮产出是纯数据 dispositions，由 AgencyRun 与命令行输出，不自动写入注册表或执行派发；入库与来源版本管理（仅追加新版本，回滚切换历史版本并另记来源）仍属显式所有权决策。
 
 权限上限有单一来源：合成上限 `SYNTHESIS_TIER_CAP` 固定为外壳档；编排侧另有更保守的规划上限 `PLANNER_TIER_CAP`，实际生效值为授予档、合成上限与规划上限三者取最小。
 
@@ -119,13 +124,13 @@
 
 确定性编排实现 `DeterministicOrchestrator` 在构造期注入授予档且之后只读，派发前先校验任务图：全合规则原图转发，存在越级节点则过滤到合规子集，全部越级返回空信封列表。派发函数把任务图翻译为派发信封 `delegate`，信封字段与团队工具的可接受形状一致；派发只构造参数，不调用任何工具、不启动任何成员、不改变运行时。
 
-由于角色是十四值封闭枚举，新智能体标识无法直接作为角色传入，派发只能做安全降维映射：把各权限档映射到既有只读或限定写车道，高权限节点降维到限定写车道并注明安全降级。依赖顺序由拓扑排序独立校验，派发保持全函数，不静默丢节点。
+角色表为十九值封闭枚举（2026-12-22 修订），新智能体标识仍无法直接作为角色传入。派发车道由父编排器的授予档派生，而非按每个节点单独定档：P0Read 映射只读 explorer，P1ScopedWrite 映射限定写 worker，P2Shell 映射外壳 operator（全工作区加命令行，凭据门与敏感路径门仍失败即关闭）。子节点继承父权限，不再因节点自身规划档较低而被降级拦截；节点权限档仅由 validate_plan 用于越级检查。依赖顺序由拓扑排序独立校验，派发保持全函数，不静默丢节点。
 
 ## 9. 默认关闭与可达性
 
 能力默认关闭：环境开关 `RUSTCODE_AGENCY` 仅有白名单取值视为开启，缺省为关闭，且不读取配置、不触发初始化。读取函数为 `agency_enabled`。
 
-与契约设计的差异说明：设计阶段设想用条件编译特性控制导出，但两个 crate 当前均无该特性；为避免默认构建漏检，主会话裁决改为在两个库根文件各加一行无条件导出 `pub mod agency`，由环境读取函数提供开关落点。其直接后果是：当前没有任何命令行入口挂载，能力仅作为库应用接口可达，端到端用户入口尚不可用。
+与契约设计的差异说明：设计阶段设想用条件编译特性控制导出，但两个 crate 当前均无该特性；为避免默认构建漏检，主会话裁决改为在两个库根文件各加一行无条件导出 `pub mod agency`，由环境读取函数提供开关落点。其直接后果是：设计冻结时没有任何命令行入口挂载，能力仅作为库应用接口可达；2026-12-18 已通过 §12.3 打通命令行 dry-run 入口，真实派发仍由主会话执行。
 
 ## 10. 安全红线
 
@@ -136,11 +141,11 @@
 
 ## 11. 验证与已知限制
 
-实测验证由主会话统一执行，覆盖格式化、静态检查与目标模块单测，能力侧与编排侧合计六十四个单测通过。
+实测验证由主会话统一执行，覆盖格式化、静态检查与目标模块单测，能力侧与编排侧合计六十四个单测通过。2026-12-23 复测：能力侧注册表 11 项与编排侧 agency 41 项单测通过，全工作区编译与静态检查（严格警告即错误）通过，命令行在 P0 与 P2 授予档下的覆盖率口径实测符合 §5。
 
 已知限制如下，均不构成放行阻断，但需在后续接线或评审中处理：
 
-- 角色为十四值封闭枚举，派发只能降维映射到既有角色，无法表达新角色语义。
+- 角色为十九值封闭枚举（2026-12-22 修订，含 Shell 车道），派发按父授予档映射到既有车道，仍无法把动态合成的智能体标识直接作为角色传入。
 - 团队规格与智能体规格均无作用域字段，团队校验无法做作用域重叠校验。
 - 来源记录仅为内存结构，无持久化与回滚执行链路。
 - 环境开关默认关闭；命令行挂载见 §12.3（已打通 dry-run 入口，真实派发仍由主会话执行）。
@@ -173,9 +178,9 @@
 
 ### 12.3 按任务动态调度与可达入口
 
-新增纯函数入口 `rustcode_coding::agency::run(intent, granted_tier, requested_capabilities)`：解析团队 → 规划任务图 → 校验授予档 → 产出派发信封 → 折叠门禁判决 → 观测反馈 → 计算能力缺口覆盖报告。缺口由 `choose_strategy` 给出处置档（Reuse/Extend/Specialize/Synthesize/Escalate），驱动 §6 的自补全闭环；越级与未知意图一律失败即关闭，不产出信封。
+新增纯函数入口 `rustcode_coding::agency::run(intent, granted_tier, requested_capabilities)`：解析团队 → 规划任务图 → 校验授予档 → 产出派发信封 → 折叠门禁判决 → 观测反馈 → 按授予档计算能力缺口覆盖报告（coverage_with_grant，见 §5）→ 由 `choose_strategy` 与 dispose_gaps 逐缺口执行策略梯与合成校验，产出 dispositions。越级与未知意图一律失败即关闭，不产出信封。
 
-CLI 挂载：`RUSTCODE_AGENCY=1 rustcode agency "<intent>" --cap <id> --tier p0|p1|p2` 打印团队、任务图、派发信封与缺口报告（dry-run，只产参数、不执行工具）；未开启开关时命令直接拒绝。动态调度即由“意图 → 团队解析 → 任务图 → 信封 → 主会话执行”实现，执行权始终留在主会话，编排层不持有运行时生命周期。
+CLI 挂载：`RUSTCODE_AGENCY=1 rustcode agency "<intent>" --cap <id> --tier p0|p1|p2` 打印团队、任务图、派发信封、缺口报告与逐缺口处置及校验后的合成候选（dry-run，只产参数、不执行工具、不写注册表）；未开启开关时命令直接拒绝。动态调度即由“意图 → 团队解析 → 任务图 → 信封 → 主会话执行”实现，执行权始终留在主会话，编排层不持有运行时生命周期。
 
 ## 13. 术语一致性
 
