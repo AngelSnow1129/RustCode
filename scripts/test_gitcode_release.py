@@ -12,6 +12,7 @@ import contextlib
 import io
 import json
 import os
+import ssl
 import sys
 import unittest
 from unittest import mock
@@ -215,7 +216,9 @@ class MainIntegrationTest(unittest.TestCase):
         code, _, err = run_main(["--tag-name", "v1.0.0"])
         self.assertEqual(code, 1)
         self.assertIn("Missing required release configuration", err)
-        self.assertIn("RUSTCODE_RELEASE_API_HOST", err)
+        # API host/owner/repo have defaults; the access token is the only
+        # required configuration when no --dry-run is given.
+        self.assertIn("RUSTCODE_RELEASE_ACCESS_TOKEN", err)
 
     def test_missing_token_ok_with_dry_run(self):
         code, out, _ = run_main(
@@ -234,6 +237,8 @@ class MainIntegrationTest(unittest.TestCase):
         self.assertEqual(summary["method"], "POST")
         self.assertEqual(summary["payload"]["tag_name"], "v1.0.0")
         self.assertIn("access_token=", summary["url"])
+        self.assertNotIn(TOKEN, summary["url"]), "dry-run must redact the token"
+        self.assertIn("***REDACTED***", summary["url"])
 
     def test_dry_run_reports_attach_upload_url(self):
         tmp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_dry_attach.bin")
@@ -329,6 +334,31 @@ class MainIntegrationTest(unittest.TestCase):
     def test_bad_release_status_rejected_by_argparse(self):
         with self.assertRaises(SystemExit):
             run_main([*self.BASE, "--release-status", "beta"])
+
+    def test_insecure_flag_is_accepted(self):
+        # --insecure must be a valid opt-out flag; dry-run never touches the
+        # network so this is safe to assert locally.
+        code, out, _ = run_main([*self.BASE, "--insecure", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)["dry_run"])
+
+
+class TlsVerificationTest(unittest.TestCase):
+    def tearDown(self):
+        # Module-level switch is shared; always restore the secure default.
+        gr.set_insecure_tls(False)
+
+    def test_default_context_verifies_certificates(self):
+        gr.set_insecure_tls(False)
+        ctx = gr.tls_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+
+    def test_insecure_context_skips_verification(self):
+        gr.set_insecure_tls(True)
+        ctx = gr.tls_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_NONE)
+        self.assertFalse(ctx.check_hostname)
 
 
 if __name__ == "__main__":

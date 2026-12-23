@@ -28,9 +28,31 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import ssl
 import sys
 from urllib import error, parse, request
+
+# TLS verification is ON by default. --insecure opts into skipping it, only
+# for self-signed/test endpoints; normal releases must verify the certificate.
+# Configured once in main() before any network call; every request helper below
+# reads this single switch.
+_INSECURE_TLS = False
+
+
+def set_insecure_tls(enabled: bool) -> None:
+    global _INSECURE_TLS
+    _INSECURE_TLS = enabled
+
+
+def tls_context() -> ssl.SSLContext:
+    """Verified context by default; unverified only when --insecure is set."""
+    return (
+        ssl._create_unverified_context()
+        if _INSECURE_TLS
+        else ssl.create_default_context()
+    )
+
 
 API_HOST = os.environ.get("RUSTCODE_RELEASE_API_HOST", "https://api.gitcode.com")
 REPO_OWNER = os.environ.get("RUSTCODE_RELEASE_OWNER", "SecLab")
@@ -131,12 +153,34 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print the request that would be sent and exit without calling the API",
     )
+    parser.add_argument(
+        "--insecure",
+        action="store_true",
+        help=(
+            "Skip TLS certificate verification (only for self-signed test "
+            "endpoints; verification is ON by default)"
+        ),
+    )
     return parser
 
 
 def normalize_host(host: str) -> str:
     """Strip a trailing /api/v5 so appending /api/v5 below never doubles it."""
     return host.rstrip("/").removesuffix("/api/v5")
+
+
+def redact_url(url: str) -> str:
+    """Mask the access_token query value so --dry-run output never leaks a PAT.
+
+    Only the display copy is redacted; the real request URL built by
+    build_release_url / build_upload_url is unchanged and still used for the
+    actual API call.
+    """
+    return re.sub(
+        r"(access_token=)[^&]*",
+        r"\1***REDACTED***",
+        url,
+    )
 
 
 def build_release_url(host: str, owner: str, repo: str, token: str) -> str:
@@ -177,7 +221,7 @@ def send_request(url: str, method: str = "GET", payload: dict | None = None) -> 
         headers=headers,
         method=method,
     )
-    ssl_context = ssl._create_unverified_context()
+    ssl_context = tls_context()
 
     with request.urlopen(req, timeout=30, context=ssl_context) as resp:
         response_body = resp.read().decode("utf-8", errors="replace")
@@ -281,7 +325,7 @@ def upload_release_asset(upload_result: dict, file_path: str) -> dict:
         headers=upload_headers,
         method="PUT",
     )
-    ssl_context = ssl._create_unverified_context()
+    ssl_context = tls_context()
 
     with request.urlopen(req, timeout=60, context=ssl_context) as resp:
         response_body = resp.read().decode("utf-8", errors="replace").strip()
@@ -294,6 +338,7 @@ def upload_release_asset(upload_result: dict, file_path: str) -> dict:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+    set_insecure_tls(args.insecure)
 
     missing = []
     if not args.api_host:
@@ -341,14 +386,14 @@ def main() -> int:
         summary = {
             "dry_run": True,
             "method": "POST",
-            "url": url,
+            "url": redact_url(url),
             "payload": payload,
         }
         if args.attach:
             summary["asset_upload"] = {
                 "file_path": args.attach,
                 "file_name": file_name,
-                "upload_url": build_upload_url(
+                "upload_url": redact_url(build_upload_url(
                     args.api_host,
                     args.owner,
                     args.repo,
@@ -356,7 +401,7 @@ def main() -> int:
                     args.tag_name,
                     file_name,
                     args.upload_url_endpoint,
-                ),
+                )),
             }
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0

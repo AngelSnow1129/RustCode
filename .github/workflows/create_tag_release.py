@@ -9,6 +9,27 @@ import sys
 import time
 from urllib import error, parse, request
 
+# TLS verification is ON by default. --insecure opts into skipping it, only
+# for self-signed/test endpoints; normal releases must verify the certificate.
+# Configured once in main() before any network call; _urlopen_with_retry below
+# reads this single switch.
+_INSECURE_TLS = False
+
+
+def set_insecure_tls(enabled: bool) -> None:
+    global _INSECURE_TLS
+    _INSECURE_TLS = enabled
+
+
+def tls_context() -> ssl.SSLContext:
+    """Verified context by default; unverified only when --insecure is set."""
+    return (
+        ssl._create_unverified_context()
+        if _INSECURE_TLS
+        else ssl.create_default_context()
+    )
+
+
 # Release-target configuration. This build ships no compiled-in release host or
 # namespace: the operator/distributor supplies them via env or CLI flags.
 # The API dialect is GitLab-v5-compatible (releases + upload_url endpoints).
@@ -106,7 +127,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--insecure",
         action="store_true",
-        help="Retained for compatibility; SSL verification is already skipped by default",
+        help=(
+            "Skip TLS certificate verification (only for self-signed test "
+            "endpoints; verification is ON by default)"
+        ),
     )
     return parser
 
@@ -117,7 +141,7 @@ def _urlopen_with_retry(req, timeout: int, what: str, attempts: int = 3):
     assets, so the asset PUT gets a long timeout AND a few retries. The release
     create is idempotent server-side ("Release already exists"), so retrying is
     safe."""
-    ssl_context = ssl._create_unverified_context()
+    ssl_context = tls_context()
     last: Exception | None = None
     for i in range(attempts):
         try:
@@ -238,6 +262,7 @@ def is_release_already_exists(exc: error.HTTPError, details: str) -> bool:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+    set_insecure_tls(args.insecure)
 
     missing = []
     if not args.api_host:

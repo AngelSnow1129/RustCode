@@ -26,9 +26,31 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import ssl
 import sys
 from urllib import error, parse, request
+
+# TLS verification is ON by default. --insecure opts into skipping it, only
+# for self-signed/test endpoints; normal releases must verify the certificate.
+# Configured once in main() before any network call; every request helper below
+# reads this single switch.
+_INSECURE_TLS = False
+
+
+def set_insecure_tls(enabled: bool) -> None:
+    global _INSECURE_TLS
+    _INSECURE_TLS = enabled
+
+
+def tls_context() -> ssl.SSLContext:
+    """Verified context by default; unverified only when --insecure is set."""
+    return (
+        ssl._create_unverified_context()
+        if _INSECURE_TLS
+        else ssl.create_default_context()
+    )
+
 
 # 固定默认值：默认发布只要求提供 GITEE_ACCESS_TOKEN，其余三项均有可用默认值，
 # 仍可用 CLI 参数 / 对应环境变量覆盖。
@@ -117,12 +139,25 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print the request that would be sent and exit without calling the API",
     )
+    parser.add_argument(
+        "--insecure",
+        action="store_true",
+        help=(
+            "Skip TLS certificate verification (only for self-signed test "
+            "endpoints; verification is ON by default)"
+        ),
+    )
     return parser
 
 
 def normalize_host(host: str) -> str:
     """Strip a trailing /api/v5 so appending /api/v5 below never doubles it."""
     return host.rstrip("/").removesuffix("/api/v5")
+
+
+def redact_url(url: str) -> str:
+    """Mask the access_token query value so --dry-run output never leaks a PAT."""
+    return re.sub(r"(access_token=)[^&]*", r"\1***REDACTED***", url)
 
 
 def auth_url(host: str, token: str) -> str:
@@ -181,7 +216,7 @@ def send_json(url: str, method: str = "GET", payload: dict | None = None) -> dic
         headers["Accept"] = "application/json"
 
     req = request.Request(url=url, data=data, headers=headers, method=method)
-    ssl_context = ssl._create_unverified_context()
+    ssl_context = tls_context()
     with request.urlopen(req, timeout=30, context=ssl_context) as resp:
         response_body = resp.read().decode("utf-8", errors="replace")
         return json.loads(response_body) if response_body else {}
@@ -202,7 +237,7 @@ def send_multipart(url: str, file_path: str, file_name: str) -> dict:
 
     req = request.Request(url=url, data=body, method="POST")
     req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-    ssl_context = ssl._create_unverified_context()
+    ssl_context = tls_context()
     with request.urlopen(req, timeout=60, context=ssl_context) as resp:
         response_body = resp.read().decode("utf-8", errors="replace").strip()
         return json.loads(response_body) if response_body else {}
@@ -332,6 +367,7 @@ def ensure_release(
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+    set_insecure_tls(args.insecure)
 
     missing = []
     if not args.api_host:
@@ -380,7 +416,7 @@ def main() -> int:
         summary = {
             "dry_run": True,
             "method": "POST",
-            "url": release_url,
+            "url": redact_url(release_url),
             "payload": payload,
         }
         if args.attach:

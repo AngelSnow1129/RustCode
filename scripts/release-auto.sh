@@ -175,6 +175,13 @@ fi
 # Release object for a tag that already exists. Missing tokens are skipped
 # loudly rather than failing the whole release -- the repo-backed release/
 # directory remains the fallback source for install.sh.
+#
+# IMPORTANT: a CONFIGURED token whose upload FAILS is a hard error, not a
+# warning -- otherwise the tag is created and (with AUTO_RELEASE_PUSH=1) pushed
+# while the remote Release is missing assets: a half-published release that
+# reports success. We collect failures here and fail BEFORE pushing the tag.
+# "No token configured" stays a skip (exit 0) by design (release/ fallback).
+REMOTE_UPLOAD_FAILED=0
 publish_assets() {
   local script="$1" host="$2" token="$3"
   if [ -z "$token" ]; then
@@ -184,16 +191,25 @@ publish_assets() {
   local file
   for file in "$DIST"/rustcode-*; do
     [ -f "$file" ] || continue
-    python3 "scripts/$script" \
+    if ! python3 "scripts/$script" \
       --tag-name "$VERSION" \
       --file-name "$(basename "$file")" \
       --file-path "$file" \
       --target-commitish "$(git rev-parse HEAD)" \
-      --access-token "$token" || say "[WARN] failed to attach $(basename "$file") to $host"
+      --access-token "$token"; then
+      say "[ERROR] failed to attach $(basename "$file") to $host" >&2
+      REMOTE_UPLOAD_FAILED=1
+    fi
   done
 }
 publish_assets gitcode_release.py GitCode "${RUSTCODE_RELEASE_ACCESS_TOKEN:-}"
 publish_assets gitee_release.py Gitee "${GITEE_ACCESS_TOKEN:-}"
+if [ "$REMOTE_UPLOAD_FAILED" -ne 0 ]; then
+  say "[ERROR] one or more remote asset uploads failed; refusing to treat the release as successful." >&2
+  say "        The tag $VERSION was created locally but NOT pushed. Fix the upload" >&2
+  say "        (check token/permissions) then re-run, or push the tag manually once verified." >&2
+  exit 1
+fi
 
 # ---------- 8. push the tag (opt-in) ---------------------------------------
 if [ "${RUSTCODE_AUTO_RELEASE_PUSH:-0}" = "1" ]; then

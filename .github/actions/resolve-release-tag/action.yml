@@ -34,5 +34,18 @@ runs:
           TAG_NAME="v${VERSION}"
           echo "[INFO] No tag ref (${GITHUB_REF_TYPE:-none}) -- using Cargo.toml version: ${TAG_NAME}"
         fi
+        # SECURITY: for a tag push, GITHUB_REF_NAME is controlled by whoever can
+        # push a tag. TAG_NAME is interpolated UNQUOTED into `run:` shell scripts
+        # in build.yml, so a tag like `v$(id)` would execute via command
+        # substitution -- quoting the interpolation would NOT stop `$(...)` or
+        # backticks. Whitelist the charset here at the single source of truth
+        # (every build job + the release job resolve the tag through this action).
+        # Version tags only need digits, letters, dots and hyphens; shell
+        # metacharacters ($ ` ; | & spaces / etc.) are rejected.
+        if ! printf '%s\n' "$TAG_NAME" | grep -Eq '^v[0-9][0-9A-Za-z.-]*$'; then
+          echo "[ERROR] Unsafe release tag name: '${TAG_NAME}'." >&2
+          echo "        Expected v<version> using only [0-9A-Za-z.-]." >&2
+          exit 1
+        fi
         echo "[CHECK] release tag: ${TAG_NAME}"
         echo "TAG_NAME=${TAG_NAME}" >> "$GITHUB_ENV"

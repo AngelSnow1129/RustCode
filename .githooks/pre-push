@@ -167,7 +167,10 @@ while IFS= read -r line; do
               exit 1
             fi
           else
-            echo "[WARN] scripts/prepush-release-check.sh missing; release gate skipped." >&2
+            # Fail closed: a branch push to dev must never bypass the release
+            # artifact gate just because the gate script is missing.
+            echo "[ERROR] scripts/prepush-release-check.sh missing; cannot verify release artifacts." >&2
+            exit 1
           fi
           ;;
       esac

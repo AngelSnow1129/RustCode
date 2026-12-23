@@ -454,8 +454,10 @@ main() {
     esac
 
     if ! git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
-        echo "[WARN] release gate: not a git repository ($root); skipped" >&2
-        return 0
+        # Fail closed: an unresolvable repository cannot be verified, so it
+        # must not silently pass the release gate.
+        echo "[ERROR] release gate: not a git repository ($root); cannot verify artifacts" >&2
+        return 1
     fi
 
     if [ -z "$sha" ]; then
@@ -474,8 +476,11 @@ main() {
         tag="$(host_target_tag)"
     fi
     if [ -z "$tag" ]; then
-        echo "[WARN] release gate: unsupported host OS/ARCH; skipped" >&2
-        return 0
+        # Fail closed: without a host target tag we cannot locate/verify the
+        # committed binary. CI passes --target any explicitly, so this only
+        # trips on a genuinely unsupported host.
+        echo "[ERROR] release gate: unsupported host OS/ARCH; cannot verify artifacts" >&2
+        return 1
     fi
 
     local rc=0

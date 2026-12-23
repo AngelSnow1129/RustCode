@@ -13,7 +13,9 @@ name: build
 #     Cargo.toml 的 v<version> 解析 TAG_NAME 并同样发布。GitHub Release 必须
 #     显式传 tag_name，否则 action-gh-release 在分支 ref 上会失败——这正是旧
 #     版本把整个 job 用 tag 门控挡掉的原因。
-#   - 两个入口共用同一判据 github.ref_type == 'tag' || inputs.publish == true；
+#   - 两个入口共用同一判据:tag 推送必然发布;手动 dispatch 必须勾 publish=true
+#     且 ref_name=dev —— 防止对任意分支 dispatch publish=true 把该分支二进制
+#     以 v<version> 建/覆盖 latest Release(供应链风险)。
 #     GitCode 上传步骤与之一致，避免「GitHub 有 Release、GitCode 没有」的半发布。
 #   - github-release 的 if 另外带 !cancelled()：作业级 if 只写业务条件时会隐式
 #     叠加 success()，任一构建 job 失败仍会静默跳过；带上它才能让构建不全时
@@ -99,7 +101,7 @@ jobs:
             dist/rustcode-*-darwin-x64
 
       - name: Upload to GitCode (optional; needs secret, tag or publish=true)
-        if: ${{ (github.ref_type == 'tag' || inputs.publish == true) && env.RUSTCODE_RELEASE_ACCESS_TOKEN != '' }}
+        if: ${{ (github.ref_type == 'tag' || (inputs.publish == true && github.ref_name == 'dev')) && env.RUSTCODE_RELEASE_ACCESS_TOKEN != '' }}
         run: |
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
@@ -193,7 +195,7 @@ jobs:
             dist/rustcode-*-linux-arm64
 
       - name: Upload to GitCode (optional; needs secret, tag or publish=true)
-        if: ${{ (github.ref_type == 'tag' || inputs.publish == true) && env.RUSTCODE_RELEASE_ACCESS_TOKEN != '' }}
+        if: ${{ (github.ref_type == 'tag' || (inputs.publish == true && github.ref_name == 'dev')) && env.RUSTCODE_RELEASE_ACCESS_TOKEN != '' }}
         run: |
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
@@ -265,7 +267,7 @@ jobs:
             dist/rustcode-*-windows-arm64.exe
 
       - name: Upload to GitCode (optional; needs secret, tag or publish=true)
-        if: ${{ (github.ref_type == 'tag' || inputs.publish == true) && env.RUSTCODE_RELEASE_ACCESS_TOKEN != '' }}
+        if: ${{ (github.ref_type == 'tag' || (inputs.publish == true && github.ref_name == 'dev')) && env.RUSTCODE_RELEASE_ACCESS_TOKEN != '' }}
         shell: bash
         run: |
           python3 .github/workflows/create_tag_release.py \
@@ -348,7 +350,7 @@ jobs:
             dist/rustcode-*-freebsd-arm64
 
       - name: Upload to GitCode (optional; needs secret, tag or publish=true)
-        if: ${{ (github.ref_type == 'tag' || inputs.publish == true) && env.RUSTCODE_RELEASE_ACCESS_TOKEN != '' }}
+        if: ${{ (github.ref_type == 'tag' || (inputs.publish == true && github.ref_name == 'dev')) && env.RUSTCODE_RELEASE_ACCESS_TOKEN != '' }}
         run: |
           python3 .github/workflows/create_tag_release.py \
             --tag-name=${TAG_NAME} \
@@ -369,7 +371,7 @@ jobs:
     # 勾 publish=true。**必须带 !cancelled()**：作业级 if 只写业务条件时会隐式叠加
     # success()，任一 build job 失败就又变成「静默跳过」——那正是本次要修的病灶。
     # 带 !cancelled() 后，构建不全时本 job 仍会运行，并被下面的产物守卫显式判失败。
-    if: ${{ !cancelled() && (github.ref_type == 'tag' || inputs.publish == true) }}
+    if: ${{ !cancelled() && (github.ref_type == 'tag' || (inputs.publish == true && github.ref_name == 'dev')) }}
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -380,6 +382,29 @@ jobs:
         uses: actions/checkout@v7
 
       - uses: ./.github/actions/resolve-release-tag
+
+      # Defense in depth: fail loudly if this job somehow runs on a non-tag,
+      # non-dev ref (the job-level `if` already prevents it). A manual
+      # publish=true dispatch must be on dev; a tag push is always a v* tag.
+      - name: Verify publish ref is authorized
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -eu
+          if [ "$REF_TYPE" != "tag" ]; then
+            if [ "$PUBLISH" != "true" ] || [ "$REF_NAME" != "dev" ]; then
+              echo "[ERROR] refusing to publish: ref_type=$REF_TYPE ref_name=$REF_NAME publish=$PUBLISH" >&2
+              echo "        publish=true is only allowed on refs/heads/dev (or a v* tag push)." >&2
+              exit 1
+            fi
+          else
+            case "$REF_NAME" in
+              v*) ;;
+              *) echo "[ERROR] refusing to publish non-v* tag: $REF_NAME" >&2; exit 1 ;;
+            esac
+          fi
 
       - name: Download all artifacts
         uses: actions/download-artifact@v8
