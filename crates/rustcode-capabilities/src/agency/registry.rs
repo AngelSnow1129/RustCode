@@ -212,7 +212,24 @@ impl BuiltinCapabilityRegistry {
             .collect()
     }
 
-    fn classify(&self, req: &CapabilityReq) -> Option<CapabilityGap> {
+    /// Coverage classification bounded by the caller's granted permission tier.
+    ///
+    /// The frozen `CapabilityRegistry::coverage` trait signature cannot take a
+    /// grant; it delegates here with `P4Credential` (no additional restriction).
+    /// Callers enforcing a permission ceiling must use this method so a
+    /// higher-tier capability is reported as `PermissionBlocked` instead of
+    /// silently counting as covered.
+    pub fn coverage_with_grant(
+        &self,
+        reqs: &[CapabilityReq],
+        granted_tier: PermissionTier,
+    ) -> Vec<CapabilityGap> {
+        reqs.iter()
+            .filter_map(|req| self.classify(req, granted_tier))
+            .collect()
+    }
+
+    fn classify(&self, req: &CapabilityReq, granted_tier: PermissionTier) -> Option<CapabilityGap> {
         let matches = self.find(req);
         let best_match = matches
             .first()
@@ -222,12 +239,17 @@ impl BuiltinCapabilityRegistry {
             .filter(|hit| hit.tier == MatchTier::Exact)
             .collect();
 
+        // Both the request's own tier requirement and the provider module's tier
+        // must stay within the caller's grant: an exact id match still cannot be
+        // satisfied when the grant is below that capability's tier.
         let tier_exceeds = |capability: &CapabilityId| -> bool {
             self.module(capability)
-                .is_some_and(|module| module.tier > req.tier_required)
+                .is_some_and(|module| module.tier > req.tier_required || module.tier > granted_tier)
         };
 
-        let kind = if !exact.is_empty() {
+        let kind = if req.tier_required > granted_tier {
+            GapKind::PermissionBlocked
+        } else if !exact.is_empty() {
             if exact.iter().any(|hit| tier_exceeds(&hit.capability)) {
                 GapKind::PermissionBlocked
             } else {
@@ -319,7 +341,7 @@ impl CapabilityRegistry for BuiltinCapabilityRegistry {
     }
 
     fn coverage(&self, reqs: &[CapabilityReq]) -> Vec<CapabilityGap> {
-        reqs.iter().filter_map(|req| self.classify(req)).collect()
+        self.coverage_with_grant(reqs, PermissionTier::P4Credential)
     }
 
     fn module(&self, id: &CapabilityId) -> Option<&CapabilityModule> {
@@ -738,6 +760,40 @@ mod tests {
         let registry = BuiltinCapabilityRegistry::new();
         let req = CapabilityReq::new("threat-model", PermissionTier::P0Read, &[]);
         assert!(registry.coverage(&[req]).is_empty());
+    }
+
+    #[test]
+    fn coverage_with_grant_reports_over_grant_capabilities_as_blocked() {
+        let registry = BuiltinCapabilityRegistry::new();
+        let reqs = vec![CapabilityReq::new(
+            "ctf-exploit",
+            PermissionTier::P2Shell,
+            &[],
+        )];
+        // The frozen trait method has no grant and keeps the old semantics.
+        assert!(registry.coverage(&reqs).is_empty());
+        // Under a P0 grant the same exact match is permission-blocked.
+        let gaps = registry.coverage_with_grant(&reqs, PermissionTier::P0Read);
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].kind, GapKind::PermissionBlocked);
+        assert_eq!(gaps[0].req.id, "ctf-exploit");
+        assert!(gaps[0].best_match.is_some());
+        // Under P2 the capability is covered.
+        assert!(registry
+            .coverage_with_grant(&reqs, PermissionTier::P2Shell)
+            .is_empty());
+    }
+
+    #[test]
+    fn coverage_with_grant_blocks_exact_match_when_request_exceeds_grant() {
+        let registry = BuiltinCapabilityRegistry::with_modules_and_agents(
+            vec![test_module("wanted", PermissionTier::P0Read, &[], &[])],
+            vec![],
+        );
+        let reqs = vec![CapabilityReq::new("wanted", PermissionTier::P2Shell, &[])];
+        let gaps = registry.coverage_with_grant(&reqs, PermissionTier::P0Read);
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].kind, GapKind::PermissionBlocked);
     }
 
     #[test]

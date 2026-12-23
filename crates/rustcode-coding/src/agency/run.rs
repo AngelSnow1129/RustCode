@@ -27,8 +27,8 @@ use rustcode_capabilities::agency::{
         SCOPED_WRITE_TEMPLATE, SHELL_TEMPLATE,
     },
     validation::{validate, ValidationContext, ValidationReport},
-    AgentSpec, BuiltinCapabilityRegistry, BuiltinTeamRegistry, CapabilityGap, CapabilityRegistry,
-    CoverageReport, Strategy, TeamRegistry,
+    AgentSpec, BuiltinCapabilityRegistry, BuiltinTeamRegistry, CapabilityGap, CoverageReport,
+    Strategy, TeamRegistry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -197,7 +197,13 @@ pub fn run(
             rustcode_capabilities::agency::CapabilityReq::new(id, tier, &[] as &[&str])
         })
         .collect();
-    let coverage = CoverageReport::from_gaps(reqs.len(), capability_registry.coverage(&reqs));
+    // Pass the grant so a capability whose tier exceeds the caller's ceiling is
+    // reported as PermissionBlocked (and escalates) instead of counting as
+    // covered. The frozen trait `coverage` has no grant parameter.
+    let coverage = CoverageReport::from_gaps(
+        reqs.len(),
+        capability_registry.coverage_with_grant(&reqs, granted_tier),
+    );
     let dispositions = dispose_gaps(&coverage, granted_tier);
 
     Ok(AgencyRun {
@@ -422,6 +428,24 @@ mod tests {
                 "list_directory".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn run_reports_permission_blocked_gap_under_low_grant() {
+        use rustcode_capabilities::agency::GapKind;
+        let out = run(
+            "explore the codebase",
+            PermissionTier::P0Read,
+            &["ctf-exploit".to_string()],
+        )
+        .expect("explore intent must resolve at P0");
+        assert_eq!(out.coverage.total_required, 1);
+        assert_eq!(out.coverage.covered, 0);
+        assert_eq!(out.coverage.gaps.len(), 1);
+        assert_eq!(out.coverage.gaps[0].kind, GapKind::PermissionBlocked);
+        assert_eq!(out.dispositions.len(), 1);
+        assert_eq!(out.dispositions[0].strategy, Strategy::Escalate);
+        assert!(out.dispositions[0].candidate.is_none());
     }
 
     #[test]
